@@ -41,6 +41,13 @@ export const Minimap: React.FC<MinimapProps> = ({ engine }) => {
         }
       }
 
+      // Horses
+      ctx.fillStyle = 'rgba(217, 119, 6, 0.75)';
+      for (const h of engine.horses) {
+        if (h.isDead) continue;
+        ctx.fillRect(h.x * scale - 1, h.y * scale - 1, 2, 2);
+      }
+
       // Bosses
       for (const m of engine.monsters) {
         if (m.isDead) continue;
@@ -83,7 +90,7 @@ export const Minimap: React.FC<MinimapProps> = ({ engine }) => {
         height={130}
         className="rounded-xl border border-slate-800"
       />
-      <div className="flex items-center gap-3 pt-1.5 text-[9px] text-slate-400">
+      <div className="flex flex-wrap justify-center items-center gap-2 pt-1.5 text-[9px] text-slate-400">
         <span className="flex items-center gap-1">
           <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" /> Bạn
         </span>
@@ -91,7 +98,7 @@ export const Minimap: React.FC<MinimapProps> = ({ engine }) => {
           <span className="h-1.5 w-1.5 rounded-full bg-amber-400" /> Boss
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-1.5 w-1.5 rounded-full bg-yellow-400/60" /> Cần gạt
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-600" /> Ngựa
         </span>
       </div>
     </div>

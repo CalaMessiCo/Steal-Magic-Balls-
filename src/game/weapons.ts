@@ -5,7 +5,7 @@ export const WEAPONS: Record<string, Weapon> = {
     id: 'fists',
     name: 'Tay Không',
     price: 0,
-    description: 'Tấn công tức thì (chuột trái). Càng lại gần sát thương càng cao (tối đa 15). Bot áp sát để tấn công.',
+    description: 'Tấn công tức thì (chuột trái). Càng lại gần sát thương càng cao (tối đa 15), ở xa vẫn đánh được với sát thương yếu hơn.',
     damage: 15,
     cooldown: 0.35,
     range: 25.0,
@@ -33,6 +33,17 @@ export const WEAPONS: Record<string, Weapon> = {
     range: 28.0,
     color: '#94a3b8',
     icon: '⚔️'
+  },
+  battle_axe: {
+    id: 'battle_axe',
+    name: 'Rìu Chiến Huyết Sát',
+    price: 700,
+    description: 'Cú bổ rìu uy lực tức thì. Càng áp sát sát thương càng chí mạng (tối đa 75).',
+    damage: 75,
+    cooldown: 0.34,
+    range: 26.0,
+    color: '#dc2626',
+    icon: '🪓'
   },
   pistol: {
     id: 'pistol',
@@ -66,6 +77,22 @@ export const WEAPONS: Record<string, Weapon> = {
     specialSkillDesc: 'Mũi tên ánh sáng siêu năng lượng xuyên qua mọi tường phòng thủ',
     specialCooldown: 6.0
   },
+  ice_cannon: {
+    id: 'ice_cannon',
+    name: 'Đại Bác Băng Giá',
+    price: 2400,
+    description: 'Pháo băng tầm xa tức thì (tối đa 110 ST). [X] Chiêu đặc biệt: Bão Tuyết Đóng Băng - Bắn 5 mảnh băng xuyên tường và nổ băng diện rộng xung quanh.',
+    damage: 110,
+    cooldown: 0.40,
+    range: 32.0,
+    isRanged: true,
+    projectileSpeed: 25,
+    color: '#06b6d4',
+    icon: '❄️',
+    specialSkillName: 'Bão Tuyết Đóng Băng',
+    specialSkillDesc: 'Bắn 5 mảnh băng xuyên tường và kích nổ sương giá xung quanh',
+    specialCooldown: 5.5
+  },
   thunder_staff: {
     id: 'thunder_staff',
     name: 'Pháp Trượng Sấm Sét',
@@ -81,6 +108,17 @@ export const WEAPONS: Record<string, Weapon> = {
     specialSkillName: 'Thiên Lôi Chuỗi Giật',
     specialSkillDesc: 'Sét chuỗi giật lan truyền qua hàng loạt mục tiêu xung quanh',
     specialCooldown: 6.5
+  },
+  flame_scythe: {
+    id: 'flame_scythe',
+    name: 'Lưỡi Hái Hỏa Ngục',
+    price: 4500,
+    description: 'Nhát quét lửa địa ngục tốc độ cao. Càng áp sát chém càng rực cháy (tối đa 155).',
+    damage: 155,
+    cooldown: 0.25,
+    range: 29.0,
+    color: '#f97316',
+    icon: '🔥'
   },
   light_blade: {
     id: 'light_blade',
@@ -108,7 +146,25 @@ export const WEAPONS: Record<string, Weapon> = {
     specialSkillName: 'Hố Đen Hư Vô',
     specialSkillDesc: 'Tạo hố đen vũ trụ hút đối thủ vào tâm và phát nổ 350 ST',
     specialCooldown: 7.5
+  },
+  star_cannon: {
+    id: 'star_cannon',
+    name: 'Pháo Tinh Tú Tối Thượng',
+    price: 15000,
+    description: 'Oanh tạc tinh vân tức thì (tối đa 320 ST). [X] Chiêu đặc biệt: Mưa Thiên Thạch - Triệu hồi thiên thạch khổng lồ 420 ST kèm 4 tia sao băng xuyên tường.',
+    damage: 320,
+    cooldown: 0.30,
+    range: 38.0,
+    isRanged: true,
+    projectileSpeed: 34,
+    color: '#facc15',
+    icon: '🌟',
+    specialSkillName: 'Mưa Thiên Thạch',
+    specialSkillDesc: 'Phóng thiên thạch tối thượng 420 ST cùng loạt tia sao xuyên tường',
+    specialCooldown: 7.0
   }
 };
 
-export const SHOP_ITEMS = Object.values(WEAPONS).filter(w => w.price > 0);
+export const SHOP_ITEMS = Object.values(WEAPONS)
+  .filter(w => w.price > 0)
+  .sort((a, b) => a.price - b.price);

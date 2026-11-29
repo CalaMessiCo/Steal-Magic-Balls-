@@ -57,6 +57,61 @@ export interface Entity {
   isDead: boolean;
 }
 
+export type ArmorType =
+  | 'leather'
+  | 'chainmail'
+  | 'iron'
+  | 'diamond'
+  | 'gold'
+  | 'ancient';
+
+export interface ArmorItem {
+  id: string;
+  type: ArmorType;
+  name: string;
+  reductionFactor: number; // 1.25, 1.5, 2, 3, 4, 5
+  durability: number;
+  maxDurability: number;
+  hasThorns?: boolean; // Ancient armor: reflects 10 dmg if attacker has no armor reduction
+}
+
+export interface PlayerInventory {
+  apples: number;
+  goldenApples: number;
+  goldIngots: number;
+  leather: number;
+  armors: ArmorItem[];
+}
+
+export type GroundItemType =
+  | 'apple'
+  | 'golden_apple'
+  | 'gold_ingot'
+  | 'leather'
+  | 'armor'
+  | 'paper';
+
+export interface GroundItem {
+  id: string;
+  x: number;
+  y: number;
+  type: GroundItemType;
+  armor?: ArmorItem;
+  paper?: PasswordPaper;
+}
+
+export interface Horse extends Entity {
+  speed: number;
+  riderId?: string;
+}
+
+export interface CraftingMachine {
+  id: string;
+  x: number;
+  y: number;
+  size: number;
+}
+
 export interface Player extends Entity {
   isUser: boolean;
   name: string;
@@ -70,7 +125,7 @@ export interface Player extends Entity {
   soulSlashCooldown: number;
   soulHealCooldown: number;
   color: string;
-  regenTimer?: number; // Tracks 15-second 1 HP passive regen
+  regenTimer?: number; // Tracks passive regen (15s green, 10s yellow, 5s red)
   aggroTargetId?: string; // Tracks player who attacked this bot until > 100 PGrid or dead
   isSprinting?: boolean;
   sprintDuration?: number;
@@ -78,10 +133,17 @@ export interface Player extends Entity {
   multiKillCount?: number;
   shieldSkillCooldown?: number;
   hasSoulHeal?: boolean; // Protects from lethal Soul Slash once
+  antiRegenDebuff?: boolean; // Inflicted by Hồn Trảm: blocks natural passive regen until cleansed by Hồn Hồi
   lastScore?: number;
   timeSinceScoreChange?: number; // If >= 120s (2 minutes), eliminated permanently
   isPermanentlyDead?: boolean; // Cannot respawn; user enters Shadowing Mode
   weaponSkillCooldown?: number; // Cooldown for ranged weapon special skill
+  saturation: number; // Food saturation (max 100)
+  maxSaturation: number;
+  inventory: PlayerInventory;
+  equippedArmor: ArmorItem | null;
+  mountedHorseId?: string;
+  edgeZoneTimer?: number; // Tracks 1s intervals inside map edge danger zone
 }
 
 export interface Monster extends Entity {
@@ -152,3 +214,4 @@ export interface GameVictoryStats {
   bossesKilled: number;
   isWon: boolean;
 }
+

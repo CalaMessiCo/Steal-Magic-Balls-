@@ -1,4 +1,4 @@
-import { Lever, LeverType, Player, Wall, PasswordGate } from '../types/game';
+import { Lever, LeverType, Player, Wall, PasswordGate, Horse, GroundItem, CraftingMachine } from '../types/game';
 import { WEAPONS } from './weapons';
 
 export const MAP_SIZE = 2500; // 2500 x 2500 PGrid units
@@ -63,12 +63,17 @@ export function generateWorld() {
   const centerY = 1250;
   let wallId = 1;
 
+  // Single Crafting Machine placed at a random accessible location across the map
+  const craftX = Math.floor(80 + Math.random() * (MAP_SIZE - 160));
+  const craftY = Math.floor(80 + Math.random() * (MAP_SIZE - 160));
+
   for (let i = 0; i < 2800; i++) {
     const wx = Math.floor(35 + Math.random() * (MAP_SIZE - 70));
     const wy = Math.floor(35 + Math.random() * (MAP_SIZE - 70));
     
-    // Keep central password gate plaza clear
-    if (Math.abs(wx - centerX) < 35 && Math.abs(wy - centerY) < 35) continue;
+    // Keep central spawn plaza and random crafting machine area clear
+    if (Math.abs(wx - centerX) < 38 && Math.abs(wy - centerY) < 38) continue;
+    if (Math.abs(wx - craftX) < 12 && Math.abs(wy - craftY) < 12) continue;
 
     const pattern = Math.random();
     if (pattern < 0.45) {
@@ -111,7 +116,7 @@ export function generateWorld() {
     }
   }
 
-  // Password Gate
+  // Password Gate (internal code verification data only; not rendered on map)
   const secretCode: { [key in 'I' | 'II' | 'III' | 'IV' | 'V']: number } = {
     I: Math.floor(Math.random() * 10),
     II: Math.floor(Math.random() * 10),
@@ -126,6 +131,63 @@ export function generateWorld() {
     size: 4,
     requiredCode: secretCode,
   };
+
+  // Single Crafting Machine in the entire map at random location
+  const craftingMachine: CraftingMachine = {
+    id: 'crafting_machine_main',
+    x: craftX,
+    y: craftY,
+    size: 2.5,
+  };
+
+  // Initial Wild Horses (150 HP, faster than players & monsters)
+  const horses: Horse[] = [];
+  for (let i = 1; i <= 45; i++) {
+    let hx: number;
+    let hy: number;
+    if (i <= 4) {
+      // Place a few horses near central plaza
+      const angle = (i * Math.PI) / 2;
+      hx = centerX + Math.cos(angle) * 28;
+      hy = centerY + Math.sin(angle) * 28;
+    } else {
+      hx = 50 + Math.random() * (MAP_SIZE - 100);
+      hy = 50 + Math.random() * (MAP_SIZE - 100);
+    }
+    horses.push({
+      id: `horse_${i}`,
+      x: hx,
+      y: hy,
+      vx: 0,
+      vy: 0,
+      size: 1.4,
+      hp: 150,
+      maxHp: 150,
+      isDead: false,
+      speed: 13.5, // Faster than player (7.5 / 12.0 sprint) & monsters (4.5 / 3.2)
+    });
+  }
+
+  // Scattered Apples across the map
+  const groundItems: GroundItem[] = [];
+  for (let i = 1; i <= 260; i++) {
+    let ax: number;
+    let ay: number;
+    if (i <= 8) {
+      const angle = (i * Math.PI) / 4;
+      ax = centerX + Math.cos(angle) * (10 + Math.random() * 15);
+      ay = centerY + Math.sin(angle) * (10 + Math.random() * 15);
+    } else {
+      ax = 40 + Math.random() * (MAP_SIZE - 80);
+      ay = 40 + Math.random() * (MAP_SIZE - 80);
+    }
+    groundItems.push({
+      id: `apple_init_${i}`,
+      x: ax,
+      y: ay,
+      type: 'apple',
+    });
+  }
 
   // Players generation: 3000 total (User is #0, Bots #1 to #2999)
   const players: Player[] = [];
@@ -152,6 +214,16 @@ export function generateWorld() {
     soulSlashCooldown: 0,
     soulHealCooldown: 0,
     color: '#38bdf8', // radiant cyan
+    saturation: 0,
+    maxSaturation: 100,
+    inventory: {
+      apples: 0,
+      goldenApples: 0,
+      goldIngots: 0,
+      leather: 0,
+      armors: [],
+    },
+    equippedArmor: null,
   });
 
   // 2999 Bots
@@ -181,6 +253,16 @@ export function generateWorld() {
       soulSlashCooldown: 0,
       soulHealCooldown: 0,
       color,
+      saturation: 0,
+      maxSaturation: 100,
+      inventory: {
+        apples: 0,
+        goldenApples: 0,
+        goldIngots: 0,
+        leather: 0,
+        armors: [],
+      },
+      equippedArmor: null,
     });
   }
 
@@ -188,6 +270,10 @@ export function generateWorld() {
     levers,
     walls,
     passwordGate,
+    craftingMachine,
+    horses,
+    groundItems,
     players,
   };
 }
+

@@ -1,38 +1,66 @@
-import { 
-  Player, Lever, Monster, Projectile, Particle, FloatingText, 
-  Wall, PasswordGate, PasswordPaper, Weapon, GameVictoryStats, LeverType 
+import {
+  Player,
+  Lever,
+  Monster,
+  Projectile,
+  Particle,
+  FloatingText,
+  Wall,
+  PasswordGate,
+  PasswordPaper,
+  GameVictoryStats,
+  LeverType,
+  Horse,
+  GroundItem,
+  CraftingMachine,
+  ArmorItem,
+  ArmorType,
 } from '../types/game';
 import { generateWorld, MAP_SIZE } from './worldGenerator';
 import { SpatialGrid } from '../utils/spatialGrid';
 import { sound } from '../utils/audio';
 import { WEAPONS } from './weapons';
+import { createArmor } from './armors';
+
+const ARMOR_PRIORITY: Record<ArmorType, number> = {
+  leather: 1,
+  chainmail: 2,
+  iron: 3,
+  diamond: 4,
+  gold: 5,
+  ancient: 6,
+};
 
 export class GameEngine {
   public players: Player[] = [];
   public levers: Lever[] = [];
   public walls: Wall[] = [];
   public passwordGate!: PasswordGate;
+  public craftingMachine!: CraftingMachine;
   public monsters: Monster[] = [];
+  public horses: Horse[] = [];
+  public groundItems: GroundItem[] = [];
   public projectiles: Projectile[] = [];
   public particles: Particle[] = [];
   public floatingTexts: FloatingText[] = [];
-  
+
   // Spatial grids for ultra-fast queries
   public leverGrid: SpatialGrid<Lever>;
   public wallGrid: SpatialGrid<Wall>;
-  
-  // Game stats
+
+  // Game stats & mode
   public totalPlayersKilled: number = 0;
   public totalBossesKilled: number = 0;
   public isWon: boolean = false;
-  
+  public isHardcoreMode: boolean = false;
+
   // User collected papers: map from 'I'|'II'|'III'|'IV'|'V' to digit
   public collectedPapers: Map<string, PasswordPaper> = new Map();
-  
-  // Monster spawn timer (every 1 second)
+
+  // Timers
   private monsterSpawnTimer: number = 0;
-  
-  // Time accumulator for oxidation & distant bots
+  private appleSpawnTimer: number = 0;
+  private horseSpawnTimer: number = 0;
   private globalTimer: number = 0;
   private distantBotIndex: number = 1;
 
@@ -40,7 +68,8 @@ export class GameEngine {
   public eventLog: { text: string; time: number; type: 'kill' | 'boss' | 'lever' | 'paper' | 'system' }[] = [];
   public activeMultiKill: { title: string; count: number; bonus: number; timestamp: number } | null = null;
 
-  constructor() {
+  constructor(hardcore: boolean = false) {
+    this.isHardcoreMode = hardcore;
     this.leverGrid = new SpatialGrid<Lever>(MAP_SIZE, MAP_SIZE, 50);
     this.wallGrid = new SpatialGrid<Wall>(MAP_SIZE, MAP_SIZE, 40);
     this.initGame();
@@ -52,6 +81,9 @@ export class GameEngine {
     this.levers = world.levers;
     this.walls = world.walls;
     this.passwordGate = world.passwordGate;
+    this.craftingMachine = world.craftingMachine;
+    this.horses = world.horses;
+    this.groundItems = world.groundItems;
     this.monsters = [];
     this.projectiles = [];
     this.particles = [];
@@ -61,11 +93,9 @@ export class GameEngine {
     this.isWon = false;
     this.collectedPapers.clear();
 
-    // Rebuild spatial grid for levers & dense defensive walls
     this.rebuildLeverGrid();
     this.rebuildWallGrid();
 
-    // Initial log
     this.addEventLog('Chào mừng đến với Steal Magic Balls! Hãy tranh giành cần gạt và sống sót.', 'system');
     this.addEventLog('Bạn có 5 giây miễn nhiễm sát thương. Nhấn chuột phải vào cần gạt để thu thập Magic Balls.', 'system');
   }
@@ -105,7 +135,7 @@ export class GameEngine {
       text,
       color,
       life: 0,
-      maxLife: 1.2
+      maxLife: 1.2,
     });
   }
 
@@ -121,9 +151,363 @@ export class GameEngine {
         life: 0,
         maxLife: 0.4 + Math.random() * 0.3,
         color,
-        size: 2 + Math.random() * 3
+        size: 2 + Math.random() * 3,
       });
     }
+  }
+
+  // --- INVENTORY, FOOD, ARMOR & CRAFTING ---
+
+  public giveArmorToPlayer(player: Player, armor: ArmorItem) {
+    if (!player.equippedArmor) {
+      player.equippedArmor = armor;
+    } else if (!player.isUser && ARMOR_PRIORITY[armor.type] > ARMOR_PRIORITY[player.equippedArmor.type]) {
+      // Bots auto-upgrade to stronger armor and store old one
+      player.inventory.armors.push(player.equippedArmor);
+      player.equippedArmor = armor;
+    } else {
+      player.inventory.armors.push(armor);
+    }
+  }
+
+  public equipArmor(player: Player, armorId: string): boolean {
+    if (player.isDead || player.isPermanentlyDead) return false;
+    const idx = player.inventory.armors.findIndex(a => a.id === armorId);
+    if (idx === -1) return false;
+
+    const chosen = player.inventory.armors[idx];
+    player.inventory.armors.splice(idx, 1);
+
+    if (player.equippedArmor) {
+      player.inventory.armors.push(player.equippedArmor);
+    }
+    player.equippedArmor = chosen;
+
+    if (player.isUser) {
+      this.addFloatingText(player.x, player.y, `🛡️ Trang bị ${chosen.name}!`, '#38bdf8');
+      this.addEventLog(`Bạn đã trang bị ${chosen.name} (Giảm ${chosen.reductionFactor}x ST, Độ bền ${chosen.durability}).`, 'system');
+    }
+    return true;
+  }
+
+  public unequipArmor(player: Player): boolean {
+    if (!player.equippedArmor) return false;
+    player.inventory.armors.push(player.equippedArmor);
+    player.equippedArmor = null;
+    return true;
+  }
+
+  public consumeArmorDurability(player: Player, amount: number) {
+    if (!player.equippedArmor) return;
+    player.equippedArmor.durability -= amount;
+    if (player.equippedArmor.durability <= 0) {
+      const brokenName = player.equippedArmor.name;
+      player.equippedArmor = null;
+      if (player.isUser) {
+        this.addFloatingText(player.x, player.y, `💔 ${brokenName} ĐÃ VỠ!`, '#ef4444');
+        this.addEventLog(`💔 ${brokenName} của bạn đã hết độ bền và bị phá hủy!`, 'system');
+      } else if (player.inventory.armors.length > 0) {
+        // Bot auto-equips backup armor
+        player.inventory.armors.sort((a, b) => ARMOR_PRIORITY[b.type] - ARMOR_PRIORITY[a.type]);
+        player.equippedArmor = player.inventory.armors.shift() || null;
+      }
+    }
+  }
+
+  public applySaturationHealing(player: Player) {
+    if (player.isDead || player.isPermanentlyDead) return;
+    let totalHealed = 0;
+    while (player.hp < player.maxHp && player.saturation >= 1) {
+      player.saturation -= 1;
+      const heal = Math.min(player.maxHp - player.hp, 3);
+      player.hp += heal;
+      totalHealed += heal;
+    }
+    if (totalHealed > 0 && player.isUser) {
+      this.addFloatingText(player.x, player.y - 0.8, `+${Math.round(totalHealed)} HP (Bão hòa)`, '#4ade80');
+    }
+  }
+
+  public eatApple(player: Player): boolean {
+    if (player.isDead || player.isPermanentlyDead || player.inventory.apples <= 0) return false;
+    player.inventory.apples -= 1;
+    player.saturation = Math.min(player.maxSaturation, player.saturation + 15);
+    if (player.isUser) {
+      sound.playMagicBallsGain();
+      this.addFloatingText(player.x, player.y, '🍎 +15 Độ bão hòa', '#fb7185');
+    }
+    this.applySaturationHealing(player);
+    return true;
+  }
+
+  public eatGoldenApple(player: Player): boolean {
+    if (player.isDead || player.isPermanentlyDead || player.inventory.goldenApples <= 0) return false;
+    player.inventory.goldenApples -= 1;
+    player.saturation = Math.min(player.maxSaturation, player.saturation + 30);
+    if (player.isUser) {
+      sound.playSoulHeal();
+      this.addFloatingText(player.x, player.y, '🍏✨ +30 Độ bão hòa', '#fbbf24');
+    }
+    this.applySaturationHealing(player);
+    return true;
+  }
+
+  // Crafting Machine recipes:
+  // 1) apple + gold_ingot -> golden_apple
+  // 2) leather + leather -> armor:leather
+  // 3) chainmail + chainmail -> armor:iron
+  public static getCraftResultPreview(
+    slot1: string | null,
+    slot2: string | null
+  ): { key: string; label: string; icon: string } | null {
+    if (!slot1 || !slot2) return null;
+    const pair = [slot1, slot2].sort().join('+');
+    if (pair === 'apple+gold_ingot') {
+      return { key: 'golden_apple', label: 'Táo Vàng (+30 Bão hòa / Thuần hóa Ngựa)', icon: '🍏' };
+    }
+    if (pair === 'leather+leather') {
+      return { key: 'armor_leather', label: 'Giáp Da (-1.25x ST, 50 Độ bền)', icon: '🧥' };
+    }
+    if (pair === 'armor_chainmail+armor_chainmail') {
+      return { key: 'armor_iron', label: 'Giáp Sắt (-2x ST, 250 Độ bền)', icon: '🛡️' };
+    }
+    return null;
+  }
+
+  public craftInMachine(player: Player, slot1: string, slot2: string): { success: boolean; message: string } {
+    if (player.isDead || player.isPermanentlyDead) {
+      return { success: false, message: 'Không thể chế tạo khi đã chết!' };
+    }
+    const dist = Math.hypot(player.x - this.craftingMachine.x, player.y - this.craftingMachine.y);
+    if (dist > 7.5) {
+      return { success: false, message: 'Bạn cần lại gần Máy Chế Tạo để chế tạo!' };
+    }
+
+    const preview = GameEngine.getCraftResultPreview(slot1, slot2);
+    if (!preview) {
+      return { success: false, message: 'Công thức không hợp lệ!' };
+    }
+
+    // Verify player owns both inputs
+    const needed: Record<string, number> = {};
+    needed[slot1] = (needed[slot1] || 0) + 1;
+    needed[slot2] = (needed[slot2] || 0) + 1;
+
+    if ((needed.apple || 0) > player.inventory.apples) return { success: false, message: 'Không đủ Táo!' };
+    if ((needed.gold_ingot || 0) > player.inventory.goldIngots) return { success: false, message: 'Không đủ Thỏi Vàng!' };
+    if ((needed.leather || 0) > player.inventory.leather) return { success: false, message: 'Không đủ Da Thuộc!' };
+
+    const chainmailIds: string[] = [];
+    if ((needed.armor_chainmail || 0) > 0) {
+      if (player.equippedArmor?.type === 'chainmail') {
+        chainmailIds.push('__equipped__');
+      }
+      for (const a of player.inventory.armors) {
+        if (a.type === 'chainmail' && chainmailIds.length < needed.armor_chainmail) {
+          chainmailIds.push(a.id);
+        }
+      }
+      if (chainmailIds.length < needed.armor_chainmail) {
+        return { success: false, message: 'Không đủ 2 Giáp Xích!' };
+      }
+    }
+
+    // Deduct inputs
+    if (needed.apple) player.inventory.apples -= needed.apple;
+    if (needed.gold_ingot) player.inventory.goldIngots -= needed.gold_ingot;
+    if (needed.leather) player.inventory.leather -= needed.leather;
+    if (chainmailIds.length > 0) {
+      for (const cid of chainmailIds) {
+        if (cid === '__equipped__') {
+          player.equippedArmor = null;
+        } else {
+          const i = player.inventory.armors.findIndex(a => a.id === cid);
+          if (i !== -1) player.inventory.armors.splice(i, 1);
+        }
+      }
+    }
+
+    // Grant result
+    if (preview.key === 'golden_apple') {
+      player.inventory.goldenApples += 1;
+      if (player.isUser) {
+        sound.playCraftLever();
+        this.addFloatingText(player.x, player.y, '🍏 Chế tạo Táo Vàng!', '#fbbf24');
+        this.addEventLog('Bạn đã chế tạo thành công 1 Táo Vàng tại Máy Chế Tạo!', 'system');
+      }
+    } else if (preview.key === 'armor_leather') {
+      const armor = createArmor('leather');
+      this.giveArmorToPlayer(player, armor);
+      if (player.isUser) {
+        sound.playCraftLever();
+        this.addFloatingText(player.x, player.y, '🧥 Chế tạo Giáp Da!', '#b45309');
+        this.addEventLog('Bạn đã chế tạo thành công Giáp Da tại Máy Chế Tạo!', 'system');
+      }
+    } else if (preview.key === 'armor_iron') {
+      const armor = createArmor('iron');
+      this.giveArmorToPlayer(player, armor);
+      if (player.isUser) {
+        sound.playCraftLever();
+        this.addFloatingText(player.x, player.y, '🛡️ Chế tạo Giáp Sắt!', '#cbd5e1');
+        this.addEventLog('Bạn đã hợp nhất 2 Giáp Xích thành Giáp Sắt!', 'system');
+      }
+    }
+
+    return { success: true, message: `Chế tạo thành công: ${preview.label}` };
+  }
+
+  // --- HORSES ---
+
+  public getMountedHorse(player: Player): Horse | undefined {
+    if (!player.mountedHorseId) return undefined;
+    return this.horses.find(h => h.id === player.mountedHorseId && !h.isDead);
+  }
+
+  public getNearestHorse(x: number, y: number, maxDist: number = 5.0): Horse | null {
+    let best: Horse | null = null;
+    let bestDist = maxDist;
+    for (const h of this.horses) {
+      if (h.isDead) continue;
+      const d = Math.hypot(h.x - x, h.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = h;
+      }
+    }
+    return best;
+  }
+
+  public feedHorseGoldenApple(player: Player, targetHorse?: Horse): boolean {
+    if (player.isDead || player.isPermanentlyDead) return false;
+    if (player.inventory.goldenApples <= 0) {
+      if (player.isUser) this.addFloatingText(player.x, player.y, 'Cần Táo Vàng để thuần hóa Ngựa!', '#ef4444');
+      return false;
+    }
+
+    const horse = targetHorse || this.getNearestHorse(player.x, player.y, 5.5);
+    if (!horse || horse.isDead) {
+      if (player.isUser) this.addFloatingText(player.x, player.y, 'Không có Ngựa nào ở gần!', '#94a3b8');
+      return false;
+    }
+    if (horse.riderId && horse.riderId !== player.id) {
+      if (player.isUser) this.addFloatingText(player.x, player.y, 'Ngựa này đã có người cưỡi!', '#f59e0b');
+      return false;
+    }
+    if (horse.riderId === player.id) {
+      if (player.isUser) this.addFloatingText(player.x, player.y, 'Bạn đang cưỡi con ngựa này rồi!', '#38bdf8');
+      return false;
+    }
+
+    // Dismount previous horse if any
+    this.dismountHorse(player);
+
+    player.inventory.goldenApples -= 1;
+    horse.riderId = player.id;
+    player.mountedHorseId = horse.id;
+    horse.x = player.x;
+    horse.y = player.y;
+
+    if (player.isUser) {
+      sound.playSoulHeal();
+      this.addFloatingText(player.x, player.y, '🐎 ĐÃ THUẦN HÓA & CƯỠI NGỰA!', '#fbbf24');
+      this.addEventLog('Bạn đã cho Ngựa ăn Táo Vàng! Ngựa sẽ chở bạn chạy siêu nhanh và chịu đòn thay cho bạn.', 'system');
+    }
+    return true;
+  }
+
+  public feedHorseApple(player: Player, targetHorse?: Horse): boolean {
+    if (player.isDead || player.isPermanentlyDead) return false;
+    if (player.inventory.apples <= 0) {
+      if (player.isUser) this.addFloatingText(player.x, player.y, 'Không có Táo thường để cho Ngựa ăn!', '#ef4444');
+      return false;
+    }
+
+    const horse = targetHorse || this.getMountedHorse(player) || this.getNearestHorse(player.x, player.y, 5.5);
+    if (!horse || horse.isDead) {
+      if (player.isUser) this.addFloatingText(player.x, player.y, 'Không có Ngựa nào ở gần!', '#94a3b8');
+      return false;
+    }
+    if (horse.hp >= horse.maxHp) {
+      if (player.isUser) this.addFloatingText(horse.x, horse.y, 'Ngựa đã đầy máu (150/150)!', '#22c55e');
+      return false;
+    }
+
+    player.inventory.apples -= 1;
+    horse.hp = Math.min(horse.maxHp, horse.hp + 20);
+
+    if (player.isUser) {
+      sound.playMagicBallsGain();
+      this.addFloatingText(horse.x, horse.y, '🐎🍎 +20 HP cho Ngựa!', '#4ade80');
+    }
+    return true;
+  }
+
+  public dismountHorse(player: Player) {
+    if (!player.mountedHorseId) return;
+    const h = this.horses.find(horse => horse.id === player.mountedHorseId);
+    if (h) {
+      h.riderId = undefined;
+    }
+    player.mountedHorseId = undefined;
+  }
+
+  public damageHorse(horse: Horse, amount: number, attacker?: Player | Monster) {
+    if (horse.isDead) return;
+    horse.hp -= amount;
+    this.addBloodParticles(horse.x, horse.y, '#a16207', 5);
+    this.addFloatingText(horse.x, horse.y, `🐎 -${Math.round(amount)}`, '#f97316');
+
+    if (horse.hp <= 0) {
+      this.killHorse(horse, attacker);
+    }
+  }
+
+  public killHorse(horse: Horse, killer?: Player | Monster) {
+    if (horse.isDead) return;
+    horse.isDead = true;
+    horse.hp = 0;
+
+    if (horse.riderId) {
+      const rider = this.players.find(p => p.id === horse.riderId);
+      if (rider) {
+        rider.mountedHorseId = undefined;
+        if (rider.isUser) {
+          this.addFloatingText(rider.x, rider.y, '🐎 NGỰA CỦA BẠN ĐÃ HY SINH!', '#ef4444');
+          this.addEventLog('🐎 Ngựa chiến của bạn đã gục ngã sau khi đỡ đòn thay cho bạn!', 'system');
+        }
+      }
+      horse.riderId = undefined;
+    }
+
+    this.addBloodParticles(horse.x, horse.y, '#92400e', 16);
+
+    // Drops: 10% leather, 5% leather armor
+    if (Math.random() < 0.10) {
+      this.groundItems.push({
+        id: `drop_leather_${Date.now()}_${Math.random()}`,
+        x: horse.x + (Math.random() - 0.5) * 1.2,
+        y: horse.y + (Math.random() - 0.5) * 1.2,
+        type: 'leather',
+      });
+      if (killer && 'isUser' in killer && killer.isUser) {
+        this.addFloatingText(horse.x, horse.y - 0.8, '🧶 Rơi Da Thuộc!', '#d97706');
+      }
+    }
+    if (Math.random() < 0.05) {
+      const armor = createArmor('leather');
+      this.groundItems.push({
+        id: `drop_armor_${Date.now()}_${Math.random()}`,
+        x: horse.x + (Math.random() - 0.5) * 1.2,
+        y: horse.y + (Math.random() - 0.5) * 1.2,
+        type: 'armor',
+        armor,
+      });
+      if (killer && 'isUser' in killer && killer.isUser) {
+        this.addFloatingText(horse.x, horse.y - 1.2, '🧥 Rơi Giáp Da!', '#fbbf24');
+      }
+    }
+
+    this.horses = this.horses.filter(h => h.id !== horse.id);
   }
 
   // --- ACTIONS & SKILLS ---
@@ -131,12 +515,11 @@ export class GameEngine {
   // 1. Right Click or Press F on Lever (User)
   public interactWithLeverAt(targetX?: number, targetY?: number): { success: boolean; message: string } {
     const user = this.getUserPlayer();
-    if (user.isDead) return { success: false, message: 'Bạn đang hồi sinh!' };
+    if (user.isDead || user.isPermanentlyDead) return { success: false, message: 'Bạn không thể tương tác!' };
 
     // Search around player first (within 5.5 PGrid units)
-    let candidateLevers = this.leverGrid.queryRadius(user.x, user.y, 5.5).filter(l => !l.isDisposed);
+    const candidateLevers = this.leverGrid.queryRadius(user.x, user.y, 5.5).filter(l => !l.isDisposed);
 
-    // If target coordinates are provided, also query around clicked point
     if (targetX !== undefined && targetY !== undefined) {
       const targetLevers = this.leverGrid.queryRadius(targetX, targetY, 4.0).filter(l => !l.isDisposed);
       for (const tl of targetLevers) {
@@ -152,7 +535,6 @@ export class GameEngine {
       return { success: false, message: 'Không có cần gạt nào ở gần bạn! Hãy lại gần hơn.' };
     }
 
-    // Sort to prioritize ready levers (cooldownRemaining <= 0) then closest
     candidateLevers.sort((a, b) => {
       const aReady = a.cooldownRemaining <= 0 ? 0 : 1;
       const bReady = b.cooldownRemaining <= 0 ? 0 : 1;
@@ -171,9 +553,7 @@ export class GameEngine {
       return { success: false, message: 'Cần gạt này không còn tồn tại!' };
     }
 
-    // Cooldown check
     if (lever.cooldownRemaining > 0) {
-      // If copper lever is on cooldown but heavily oxidized (>= 40%) and player has >= 500 MB, allow cleaning
       if (lever.type === 'copper' && (lever.oxidationPercent || 0) >= 40 && player.magicBalls >= 500) {
         player.magicBalls -= 500;
         lever.oxidationPercent = 0;
@@ -184,16 +564,16 @@ export class GameEngine {
       }
 
       const waitSec = Math.ceil(lever.cooldownRemaining);
-      return { 
-        success: false, 
-        message: `Cần gạt đang trong thời gian hồi! Cần chờ thêm ${waitSec}s.` 
+      return {
+        success: false,
+        message: `Cần gạt đang trong thời gian hồi! Cần chờ thêm ${waitSec}s.`,
       };
     }
 
     // PULL SUCCESSFUL!
     const ballsGained = lever.ballsReward;
     player.magicBalls += ballsGained;
-    lever.cooldownRemaining = lever.cooldownDuration; // 120s cooldown
+    lever.cooldownRemaining = lever.cooldownDuration;
 
     if (player.isUser) {
       sound.playLeverPull();
@@ -201,8 +581,75 @@ export class GameEngine {
     }
 
     this.addFloatingText(lever.x, lever.y, `+${ballsGained} Magic Balls!`, '#fbbf24');
-    
-    // Special behavior for Gold lever: disappears immediately!
+
+    // Special Drops on Lever Pull (for BOTH user and bots):
+    // 5% Golden Apple, 10% Gold Ingot
+    if (Math.random() < 0.05) {
+      player.inventory.goldenApples += 1;
+      if (player.isUser) {
+        this.addFloatingText(player.x, player.y - 1.0, '🍏 Rơi Táo Vàng!', '#fbbf24');
+        this.addEventLog('🍏 May mắn! Bạn nhận được 1 Táo Vàng khi gạt cần!', 'lever');
+      }
+    }
+    if (Math.random() < 0.10) {
+      player.inventory.goldIngots += 1;
+      if (player.isUser) {
+        this.addFloatingText(player.x, player.y - 1.4, '🥇 Rơi Thỏi Vàng!', '#f59e0b');
+        this.addEventLog('🥇 Bạn nhận được 1 Thỏi Vàng khi gạt cần!', 'lever');
+      }
+    }
+
+    // Armor Drops from Levers:
+    // Iron lever: 4% Chainmail, 2% Iron
+    // Diamond lever: 3% Diamond
+    // Gold lever: 2% Gold
+    // Ultimate lever: 1.5% Ancient
+    if (lever.type === 'iron') {
+      if (Math.random() < 0.04) {
+        const armor = createArmor('chainmail');
+        this.giveArmorToPlayer(player, armor);
+        if (player.isUser) {
+          this.addFloatingText(player.x, player.y - 1.8, '⛓️ Nhặt Giáp Xích!', '#94a3b8');
+          this.addEventLog('⛓️ Tuyệt vời! Cần gạt sắt rơi ra Giáp Xích (-1.5x ST, 100 bền)!', 'lever');
+        }
+      }
+      if (Math.random() < 0.02) {
+        const armor = createArmor('iron');
+        this.giveArmorToPlayer(player, armor);
+        if (player.isUser) {
+          this.addFloatingText(player.x, player.y - 2.1, '🛡️ Nhặt Giáp Sắt!', '#e2e8f0');
+          this.addEventLog('🛡️ Cực hiếm! Cần gạt sắt rơi ra Giáp Sắt (-2x ST, 250 bền)!', 'lever');
+        }
+      }
+    } else if (lever.type === 'diamond') {
+      if (Math.random() < 0.03) {
+        const armor = createArmor('diamond');
+        this.giveArmorToPlayer(player, armor);
+        if (player.isUser) {
+          this.addFloatingText(player.x, player.y - 1.8, '💎 Nhặt Giáp Kim Cương!', '#38bdf8');
+          this.addEventLog('💎 HUYỀN THOẠI! Cần gạt kim cương rơi Giáp Kim Cương (-3x ST, 1000 bền)!', 'lever');
+        }
+      }
+    } else if (lever.type === 'gold') {
+      if (Math.random() < 0.02) {
+        const armor = createArmor('gold');
+        this.giveArmorToPlayer(player, armor);
+        if (player.isUser) {
+          this.addFloatingText(player.x, player.y - 1.8, '👑 Nhặt Giáp Vàng!', '#fbbf24');
+          this.addEventLog('👑 Cần gạt vàng rơi ra Giáp Vàng (-4x ST, 50 bền)!', 'lever');
+        }
+      }
+    } else if (lever.type === 'ultimate') {
+      if (Math.random() < 0.015) {
+        const armor = createArmor('ancient');
+        this.giveArmorToPlayer(player, armor);
+        if (player.isUser) {
+          this.addFloatingText(player.x, player.y - 1.8, '🔱 GIÁP CỔ ĐẠI!', '#e879f9');
+          this.addEventLog('🔱 THẦN THOẠI! Cần gạt tối thượng rơi ra GIÁP CỔ ĐẠI (-5x ST, 2000 bền, Gai)!', 'lever');
+        }
+      }
+    }
+
     if (lever.type === 'gold') {
       lever.isDisposed = true;
       this.addEventLog(`${player.name} đã gạt Cần Vàng (+200 MB)! Cần vàng đã biến mất!`, 'lever');
@@ -229,7 +676,7 @@ export class GameEngine {
 
   // 2. Cast "Hồn Trảm" (Soul Slash) - Costs 500 Magic Balls
   public castSoulSlash(source: Player, targetAngle: number): boolean {
-    if (source.isDead) return false;
+    if (source.isDead || source.isPermanentlyDead) return false;
     if (source.magicBalls < 500) {
       if (source.isUser) this.addFloatingText(source.x, source.y, 'Cần 500 Magic Balls!', '#ef4444');
       return false;
@@ -238,7 +685,6 @@ export class GameEngine {
     source.magicBalls -= 500;
     source.soulSlashCooldown = 0.5;
 
-    // Fire crescent wave projectile
     const speed = 18;
     this.projectiles.push({
       id: Math.random().toString(),
@@ -246,13 +692,13 @@ export class GameEngine {
       y: source.y,
       vx: Math.cos(targetAngle) * speed,
       vy: Math.sin(targetAngle) * speed,
-      damage: 120, // massive damage
+      damage: 120,
       rangeRemaining: 15,
       sourceId: source.id,
       isUser: source.isUser,
       isSoulSlash: true,
       color: '#06b6d4',
-      radius: 1.8
+      radius: 1.8,
     });
 
     if (source.isUser) {
@@ -263,10 +709,44 @@ export class GameEngine {
     return true;
   }
 
-  // 3. Equip "Hồn Hồi" - Costs 650 Magic Balls
-  // Rule: "Hồn Hồi là khi bị sát thương của Hồn Trảm, nó sẽ giúp chúng ta không chết. nhưng sẽ không còn Hồn Hồi nữa. giá nó sửa thành 650 Magic Balls."
+  // 3. Equip / Cleanse with "Hồn Hồi" - Costs 650 Magic Balls
+  // Rule: If afflicted with Hồn Trảm's anti-regen debuff, using Hồn Hồi cleanses the debuff WITHOUT losing Hồn Hồi!
   public castSoulHeal(source: Player): boolean {
-    if (source.isDead) return false;
+    if (source.isDead || source.isPermanentlyDead) return false;
+
+    // Cleanse anti-regen debuff if active
+    if (source.antiRegenDebuff) {
+      if (source.hasSoulHeal) {
+        // Already owns Hồn Hồi: cleanse debuff for free without consuming Hồn Hồi!
+        source.antiRegenDebuff = false;
+        source.soulHealCooldown = 0.5;
+        if (source.isUser) {
+          sound.playSoulHeal();
+          this.addFloatingText(source.x, source.y, '✨ HÓA GIẢI CẤM HỒI PHỤC (Giữ nguyên Hồn Hồi)!', '#22c55e');
+          this.addEventLog('✨ Bạn đã dùng Hồn Hồi để hóa giải hiệu ứng cấm hồi phục mà không bị mất Hồn Hồi!', 'system');
+        }
+        this.addBloodParticles(source.x, source.y, '#22c55e', 10);
+        return true;
+      }
+
+      if (source.magicBalls < 650) {
+        if (source.isUser) this.addFloatingText(source.x, source.y, 'Cần 650 Magic Balls!', '#ef4444');
+        return false;
+      }
+
+      source.magicBalls -= 650;
+      source.antiRegenDebuff = false;
+      source.hasSoulHeal = true; // Only cleansing debuff -> Hồn Hồi is NOT lost!
+      source.soulHealCooldown = 0.5;
+      if (source.isUser) {
+        sound.playSoulHeal();
+        this.addFloatingText(source.x, source.y, '✨ HÓA GIẢI & GIỮ HỒN HỒI (-650 MB)!', '#22c55e');
+        this.addEventLog('✨ Đã hóa giải hiệu ứng cấm hồi phục và giữ nguyên bảo hộ Hồn Hồi (-650 MB).', 'system');
+      }
+      this.addBloodParticles(source.x, source.y, '#22c55e', 12);
+      return true;
+    }
+
     if (source.hasSoulHeal) {
       if (source.isUser) this.addFloatingText(source.x, source.y, 'ĐÃ CÓ HỒN HỒI BẢO HỘ!', '#22c55e');
       return false;
@@ -292,7 +772,7 @@ export class GameEngine {
 
   // 4. Craft Lever - Costs 2500 Magic Balls
   public craftLever(source: Player): boolean {
-    if (source.isDead) return false;
+    if (source.isDead || source.isPermanentlyDead) return false;
     if (source.magicBalls < 2500) {
       if (source.isUser) this.addFloatingText(source.x, source.y, 'Cần 2500 Magic Balls!', '#ef4444');
       return false;
@@ -309,7 +789,7 @@ export class GameEngine {
       cooldownRemaining: 0,
       cooldownDuration: 120,
       isCrafted: true,
-      craftedHitsRemaining: 2 // takes 2 hits from Hồn Trảm to break
+      craftedHitsRemaining: 2,
     };
 
     this.levers.push(newLever);
@@ -326,14 +806,14 @@ export class GameEngine {
 
   // 5. Cast Shield Skill - Costs 650 Magic Balls (5 seconds invulnerability)
   public castShield(source: Player): boolean {
-    if (source.isDead) return false;
+    if (source.isDead || source.isPermanentlyDead) return false;
     if (source.magicBalls < 650) {
       if (source.isUser) this.addFloatingText(source.x, source.y, 'Cần 650 Magic Balls!', '#ef4444');
       return false;
     }
 
     source.magicBalls -= 650;
-    source.shieldTimeRemaining = 5.0; // 5s invulnerability shield
+    source.shieldTimeRemaining = 5.0;
     source.shieldSkillCooldown = 0.5;
 
     if (source.isUser) {
@@ -346,7 +826,6 @@ export class GameEngine {
     return true;
   }
 
-  // 6. Weapon Attack (Special Fists Instant Damage & Distance Scaling)
   // Helper: Check if line of sight is blocked by a defensive wall
   public isLineBlockedByWall(x1: number, y1: number, x2: number, y2: number): boolean {
     const midX = (x1 + x2) / 2;
@@ -375,12 +854,12 @@ export class GameEngine {
 
   // 6. Unified Weapon Attack (All weapons can hit at range; closer = stronger damage, like fists)
   public attackWithEquippedWeapon(
-    source: Player, 
-    targetAngle: number, 
-    targetWorldX?: number, 
+    source: Player,
+    targetAngle: number,
+    targetWorldX?: number,
     targetWorldY?: number
   ): boolean {
-    if (source.isDead || source.attackCooldown > 0) return false;
+    if (source.isDead || source.isPermanentlyDead || source.attackCooldown > 0) return false;
     const weapon = source.equippedWeapon;
     source.attackCooldown = weapon.cooldown;
 
@@ -388,7 +867,7 @@ export class GameEngine {
       sound.playHit();
     }
 
-    let target: Player | Monster | null = null;
+    let target: Player | Monster | Horse | null = null;
     let minClickDist = Infinity;
 
     // 1. Direct cursor click target search (within 3.5 PGrid of click point)
@@ -414,9 +893,20 @@ export class GameEngine {
           }
         }
       }
+
+      for (const h of this.horses) {
+        if (h.isDead || h.id === source.mountedHorseId) continue;
+        const d = Math.hypot(h.x - targetWorldX, h.y - targetWorldY);
+        if (d <= 3.0 + h.size / 2 && d < minClickDist) {
+          if (!this.isLineBlockedByWall(source.x, source.y, h.x, h.y)) {
+            minClickDist = d;
+            target = h;
+          }
+        }
+      }
     }
 
-    // 2. Cone target search in direction of aim
+    // 2. Cone target search in direction of aim (same range for both user and bots)
     if (!target) {
       let closestDist = Infinity;
       const maxSearchRange = Math.max(25, weapon.range || 25);
@@ -456,8 +946,7 @@ export class GameEngine {
       }
     }
 
-    // 3. Proximity-scaled damage calculation:
-    // Càng lại gần sát thương càng cao (áp sát <= 2.2 PGrid đạt 100% max damage, càng xa càng giảm xuống tối thiểu 28%)
+    // 3. Proximity-scaled damage calculation
     if (target) {
       const dist = Math.hypot(target.x - source.x, target.y - source.y);
       const minDamage = Math.max(3, Math.round(weapon.damage * 0.28));
@@ -465,7 +954,6 @@ export class GameEngine {
       const falloff = Math.min(1.0, Math.max(0, (dist - 2.2) / (maxDist - 2.2)));
       const damage = Math.max(minDamage, Math.round(weapon.damage - (weapon.damage - minDamage) * falloff));
 
-      // Visual tracer particles along beam/strike path
       const steps = Math.min(8, Math.max(2, Math.floor(dist)));
       for (let s = 1; s <= steps; s++) {
         const px = source.x + ((target.x - source.x) * s) / steps;
@@ -484,26 +972,30 @@ export class GameEngine {
 
       if ('isBoss' in target) {
         this.damageMonster(target as Monster, damage, source);
-      } else {
+      } else if ('isUser' in target) {
         this.damagePlayer(target as Player, damage, source);
+      } else {
+        this.damageHorse(target as Horse, damage, source);
       }
 
       this.addBloodParticles(target.x, target.y, weapon.color, 5);
-      this.addFloatingText(target.x, target.y, `${weapon.icon} -${damage}`, '#fbbf24');
+      if (!('isUser' in target && (target as Player).mountedHorseId)) {
+        this.addFloatingText(target.x, target.y, `${weapon.icon} -${damage}`, '#fbbf24');
+      }
       return true;
     }
 
     return false;
   }
 
-  // 7. Chiêu Thức Đặc Biệt Của Vũ Khí Tầm Xa (Special Weapon Skill [X])
+  // 7. Special Weapon Skill [X] (for Ranged Weapons)
   public castWeaponSpecialSkill(
     source: Player,
     aimAngle: number,
-    targetWorldX?: number,
-    targetWorldY?: number
+    _targetWorldX?: number,
+    _targetWorldY?: number
   ): boolean {
-    if (source.isDead) return false;
+    if (source.isDead || source.isPermanentlyDead) return false;
     const weapon = source.equippedWeapon;
     if (!weapon.isRanged || !weapon.specialSkillName) {
       if (source.isUser) {
@@ -526,7 +1018,6 @@ export class GameEngine {
     }
 
     if (weapon.id === 'pistol') {
-      // 1. Súng Lục: Bão Đạn Xung Kích (7 viên đạn ma thuật tỏa quạt)
       this.addFloatingText(source.x, source.y, '🔫 BÃO ĐẠN XUNG KÍCH!', '#f59e0b');
       this.addEventLog(`${source.name} thi triển [Bão Đạn Xung Kích]!`, 'system');
       const count = 7;
@@ -548,11 +1039,10 @@ export class GameEngine {
           isSoulSlash: false,
           color: '#fbbf24',
           radius: 0.7,
-          isSpecialSkill: true
+          isSpecialSkill: true,
         });
       }
     } else if (weapon.id === 'divine_bow') {
-      // 2. Cung Thần: Mũi Tên Sao Băng (Xuyên qua mọi tường thành và kẻ thù)
       this.addFloatingText(source.x, source.y, '🏹 MŨI TÊN SAO BĂNG!', '#10b981');
       this.addEventLog(`${source.name} bắn [Mũi Tên Sao Băng] xuyên phá mọi tường thành!`, 'system');
       const speed = 32;
@@ -562,7 +1052,7 @@ export class GameEngine {
         y: source.y,
         vx: Math.cos(aimAngle) * speed,
         vy: Math.sin(aimAngle) * speed,
-        damage: Math.round(weapon.damage * 1.5), // 135 damage
+        damage: Math.round(weapon.damage * 1.5),
         rangeRemaining: 40,
         sourceId: source.id,
         isUser: source.isUser,
@@ -570,10 +1060,9 @@ export class GameEngine {
         color: '#34d399',
         radius: 1.4,
         isSpecialSkill: true,
-        piercesWalls: true
+        piercesWalls: true,
       });
     } else if (weapon.id === 'thunder_staff') {
-      // 3. Pháp Trượng Sấm Sét: Thiên Lôi Chuỗi Giật (Lan truyền sấm sét qua nhiều mục tiêu)
       this.addFloatingText(source.x, source.y, '⚡ THIÊN LÔI CHUỖI GIẬT!', '#a855f7');
       this.addEventLog(`${source.name} triệu hồi [Thiên Lôi Chuỗi Giật]!`, 'system');
 
@@ -639,11 +1128,52 @@ export class GameEngine {
           isSoulSlash: false,
           color: '#c084fc',
           radius: 1.0,
-          isSpecialSkill: true
+          isSpecialSkill: true,
         });
       }
+    } else if (weapon.id === 'ice_cannon') {
+      this.addFloatingText(source.x, source.y, '❄️ BÃO TUYẾT ĐÓNG BĂNG!', '#38bdf8');
+      this.addEventLog(`${source.name} khai hỏa [Bão Tuyết Đóng Băng]!`, 'system');
+      const count = 5;
+      const spread = 0.7;
+      for (let i = 0; i < count; i++) {
+        const offset = -spread / 2 + (spread * i) / (count - 1);
+        const shardAngle = aimAngle + offset;
+        const speed = (weapon.projectileSpeed || 25) * 1.1;
+        this.projectiles.push({
+          id: Math.random().toString(),
+          x: source.x,
+          y: source.y,
+          vx: Math.cos(shardAngle) * speed,
+          vy: Math.sin(shardAngle) * speed,
+          damage: Math.round(weapon.damage * 1.15),
+          rangeRemaining: 30,
+          sourceId: source.id,
+          isUser: source.isUser,
+          isSoulSlash: false,
+          color: '#38bdf8',
+          radius: 1.0,
+          isSpecialSkill: true,
+          piercesWalls: true,
+        });
+      }
+      // Frost nova burst around caster
+      this.addBloodParticles(source.x, source.y, '#67e8f9', 16);
+      for (const p of this.players) {
+        if (p.isDead || p.isPermanentlyDead || p.id === source.id || p.shieldTimeRemaining > 0) continue;
+        if (Math.hypot(p.x - source.x, p.y - source.y) <= 8) {
+          this.damagePlayer(p, 90, source);
+          this.addFloatingText(p.x, p.y, '❄️ -90', '#67e8f9');
+        }
+      }
+      for (const m of this.monsters) {
+        if (m.isDead) continue;
+        if (Math.hypot(m.x - source.x, m.y - source.y) <= 8) {
+          this.damageMonster(m, 90, source);
+          this.addFloatingText(m.x, m.y, '❄️ -90', '#67e8f9');
+        }
+      }
     } else if (weapon.id === 'void_scepter') {
-      // 4. Trượng Hư Không: Hố Đen Hư Vô (Cosmic Black Hole)
       this.addFloatingText(source.x, source.y, '🔮 HỐ ĐEN HƯ VÔ!', '#ec4899');
       this.addEventLog(`${source.name} triệu hồi [Hố Đen Hư Vô] tối thượng!`, 'system');
       const speed = 14;
@@ -660,47 +1190,129 @@ export class GameEngine {
         isSoulSlash: false,
         color: '#ec4899',
         radius: 2.2,
-        isSpecialSkill: true
+        isSpecialSkill: true,
       });
+    } else if (weapon.id === 'star_cannon') {
+      this.addFloatingText(source.x, source.y, '🌟 MƯA THIÊN THẠCH!', '#facc15');
+      this.addEventLog(`${source.name} giáng [Mưa Thiên Thạch] hủy diệt!`, 'system');
+      const mainSpeed = 34;
+      this.projectiles.push({
+        id: Math.random().toString(),
+        x: source.x,
+        y: source.y,
+        vx: Math.cos(aimAngle) * mainSpeed,
+        vy: Math.sin(aimAngle) * mainSpeed,
+        damage: 420,
+        rangeRemaining: 42,
+        sourceId: source.id,
+        isUser: source.isUser,
+        isSoulSlash: false,
+        color: '#facc15',
+        radius: 2.0,
+        isSpecialSkill: true,
+        piercesWalls: true,
+      });
+      const sideAngles = [-0.26, -0.12, 0.12, 0.26];
+      for (const offset of sideAngles) {
+        const a = aimAngle + offset;
+        this.projectiles.push({
+          id: Math.random().toString(),
+          x: source.x,
+          y: source.y,
+          vx: Math.cos(a) * 32,
+          vy: Math.sin(a) * 32,
+          damage: 220,
+          rangeRemaining: 36,
+          sourceId: source.id,
+          isUser: source.isUser,
+          isSoulSlash: false,
+          color: '#fde047',
+          radius: 1.0,
+          isSpecialSkill: true,
+          piercesWalls: true,
+        });
+      }
     }
 
     return true;
   }
 
-  // Damage Player
+  // Damage Player (handles Horse bodyguard, Hồn Hồi, Hồn Trảm Anti-Regen, Armor reduction, Thorns, Durability)
   public damagePlayer(
-    victim: Player, 
-    amount: number, 
+    victim: Player,
+    amount: number,
     attacker?: Player | Monster,
-    isSoulSlash: boolean = false
+    isSoulSlash: boolean = false,
+    isThornsReflected: boolean = false
   ) {
-    if (victim.isDead || victim.shieldTimeRemaining > 0) return;
+    if (victim.isDead || victim.isPermanentlyDead || victim.shieldTimeRemaining > 0) return;
 
-    // HỒN HỒI DEATH-DEFY MECHANIC:
-    // "Hồn Hồi là khi bị sát thương của Hồn Trảm, nó sẽ giúp chúng ta không chết. nhưng sẽ không còn Hồn Hồi nữa."
-    if (isSoulSlash && victim.hasSoulHeal) {
-      victim.hasSoulHeal = false; // Consumed!
-      if (victim.hp - amount <= 0) {
-        victim.hp = 50; // Saved from death!
-      } else {
-        victim.hp = Math.max(25, victim.hp - amount);
-      }
-      this.addBloodParticles(victim.x, victim.y, '#22c55e', 14);
-      this.addFloatingText(victim.x, victim.y, '✨ HỒN HỒI CỨU MẠNG!', '#22c55e');
-      sound.playSoulHeal();
-      this.addEventLog(`✨ Hồn Hồi đã bảo vệ ${victim.name} không chết trước đòn Hồn Trảm!`, 'system');
-
+    // 1. MOUNTED HORSE BODYGUARD: "khi bị dính sát thương, nó sẽ chịu đòn thay cho người chơi"
+    const mountedHorse = this.getMountedHorse(victim);
+    if (mountedHorse) {
+      this.damageHorse(mountedHorse, amount, attacker);
       if (!victim.isUser && attacker && 'isUser' in attacker && attacker.id !== victim.id) {
         victim.aggroTargetId = attacker.id;
       }
       return;
     }
 
-    victim.hp -= amount;
-    this.addBloodParticles(victim.x, victim.y, victim.color, 4);
-    this.addFloatingText(victim.x, victim.y, `-${Math.round(amount)}`, '#ef4444');
+    // 2. HỒN TRẢM ANTI-REGEN DEBUFF & HỒN HỒI DEATH-DEFY
+    if (isSoulSlash) {
+      victim.antiRegenDebuff = true;
+      if (victim.isUser) {
+        this.addEventLog('☠️ Bạn bị trúng Hồn Trảm và dính hiệu ứng Cấm Hồi Phục Tự Nhiên! Dùng [E] Hồn Hồi để hóa giải.', 'system');
+      }
 
-    // BOT RETALIATION: If victim is a bot and attacker is another player, bot aggros onto attacker!
+      if (victim.hasSoulHeal) {
+        victim.hasSoulHeal = false; // Consumed to prevent death from Soul Slash!
+        if (victim.hp - amount <= 0) {
+          victim.hp = 50;
+        } else {
+          victim.hp = Math.max(25, victim.hp - amount);
+        }
+        this.addBloodParticles(victim.x, victim.y, '#22c55e', 14);
+        this.addFloatingText(victim.x, victim.y, '✨ HỒN HỒI CỨU MẠNG!', '#22c55e');
+        sound.playSoulHeal();
+        this.addEventLog(`✨ Hồn Hồi đã bảo vệ ${victim.name} không chết trước đòn Hồn Trảm!`, 'system');
+
+        if (!victim.isUser && attacker && 'isUser' in attacker && attacker.id !== victim.id) {
+          victim.aggroTargetId = attacker.id;
+        }
+        return;
+      }
+    }
+
+    // 3. ARMOR REDUCTION, ANCIENT THORNS, & DURABILITY
+    let finalDamage = amount;
+    if (victim.equippedArmor) {
+      finalDamage = amount / victim.equippedArmor.reductionFactor;
+
+      // Ancient Armor Thorns: reflects 10 dmg if attacker has NO armor damage reduction effect
+      if (victim.equippedArmor.hasThorns && !isThornsReflected && attacker) {
+        if ('isUser' in attacker) {
+          if (!attacker.equippedArmor) {
+            this.damagePlayer(attacker, 10, victim, false, true);
+            this.addFloatingText(attacker.x, attacker.y - 0.8, '🔱 Gai Cổ Đại -10!', '#e879f9');
+          }
+        } else if ('isBoss' in attacker) {
+          this.damageMonster(attacker, 10, victim);
+          this.addFloatingText(attacker.x, attacker.y - 0.8, '🔱 Gai Cổ Đại -10!', '#e879f9');
+        }
+      }
+
+      // Durability loss: Player = 1, Normal Monster = 2, Boss = 4
+      let durCost = 1;
+      if (attacker && 'isBoss' in attacker) {
+        durCost = attacker.isBoss ? 4 : 2;
+      }
+      this.consumeArmorDurability(victim, durCost);
+    }
+
+    victim.hp -= finalDamage;
+    this.addBloodParticles(victim.x, victim.y, victim.color, 4);
+    this.addFloatingText(victim.x, victim.y, `-${Math.max(1, Math.round(finalDamage))}`, '#ef4444');
+
     if (!victim.isUser && attacker && 'isUser' in attacker && attacker.id !== victim.id) {
       victim.aggroTargetId = attacker.id;
     }
@@ -714,14 +1326,15 @@ export class GameEngine {
     }
   }
 
-  // Kill Player (Normal death - allows respawn with 750 MB penalty if >= 750 MB)
+  // Kill Player
   public killPlayer(victim: Player, killer?: Player | Monster) {
     if (victim.isDead || victim.isPermanentlyDead) return;
     victim.isDead = true;
     victim.hp = 0;
     victim.aggroTargetId = undefined;
+    victim.antiRegenDebuff = false;
+    this.dismountHorse(victim);
 
-    // Penalty: Only players with >= 750 Magic Balls lose 750 MB when dying
     let lostBalls = 0;
     if (victim.magicBalls >= 750) {
       victim.magicBalls -= 750;
@@ -732,7 +1345,11 @@ export class GameEngine {
 
     if (victim.isUser) {
       sound.playDeath();
-      if (lostBalls > 0) {
+      if (this.isHardcoreMode) {
+        victim.isPermanentlyDead = true;
+        this.addFloatingText(victim.x, victim.y, '☠️ SIÊU KHÓ: CHẾT 1 PHÁT VÀO SHADOWING!', '#ef4444');
+        this.addEventLog('☠️ CHẾ ĐỘ SIÊU KHÓ: Bạn đã hy sinh và chuyển sang Shadowing Mode vĩnh viễn!', 'kill');
+      } else if (lostBalls > 0) {
         this.addFloatingText(victim.x, victim.y, `BẠN ĐÃ CHẾT! MẤT ${lostBalls} MB`, '#ef4444');
       } else {
         this.addFloatingText(victim.x, victim.y, 'BẠN ĐÃ CHẾT! (<750 MB: Không bị trừ)', '#f59e0b');
@@ -741,17 +1358,15 @@ export class GameEngine {
 
     this.addBloodParticles(victim.x, victim.y, '#991b1b', 16);
 
-    // Reward killer if killer is a player
     if (killer && 'isUser' in killer) {
-      killer.magicBalls += 50; // Killing player awards 50 Magic Balls
+      killer.magicBalls += 50;
       killer.kills++;
       this.addFloatingText(killer.x, killer.y, '+50 MB (Hạ Người Chơi)', '#fbbf24');
 
-      // MULTI-KILL STREAK LOGIC (within <= 1.0 second between consecutive player kills, not monsters)
       if (killer.isUser && !victim.isUser) {
         const now = performance.now() / 1000;
-        const timeSinceLast = killer.lastPlayerKillTime ? (now - killer.lastPlayerKillTime) : 999;
-        
+        const timeSinceLast = killer.lastPlayerKillTime ? now - killer.lastPlayerKillTime : 999;
+
         if (timeSinceLast <= 1.0) {
           killer.multiKillCount = (killer.multiKillCount || 1) + 1;
         } else {
@@ -785,27 +1400,28 @@ export class GameEngine {
           this.addFloatingText(killer.x, killer.y - 1.5, '👑 MEGA KILL! +200 MB', '#a855f7');
         }
       }
-      
+
       this.addEventLog(`${killer.name} đã tiêu diệt ${victim.name} (+50 MB)`, 'kill');
     } else {
       this.addEventLog(`${victim.name} đã bị hạ gục!`, 'kill');
     }
 
-    // Schedule respawn after 2 seconds only if not permanently dead
-    setTimeout(() => {
-      if (!victim.isPermanentlyDead) {
-        this.respawnPlayer(victim);
-      }
-    }, 2000);
+    if (!victim.isPermanentlyDead) {
+      setTimeout(() => {
+        if (!victim.isPermanentlyDead) {
+          this.respawnPlayer(victim);
+        }
+      }, 2000);
+    }
   }
 
   // Permanent elimination due to inactivity (score unchanged for 2 minutes)
-  // "chỉ có không thay đổi điểm mới làm cho chết hoàn toàn. user thì cũng bị tiêu diệt, không thể hồi sinh. user lúc này chỉ có Shadowing Mode thôi: có thể nhìn các người chơi bot nhưng không thể điều khiển họ"
   public eliminatePlayerPermanently(player: Player) {
     if (player.isPermanentlyDead) return;
     player.isDead = true;
     player.isPermanentlyDead = true;
     player.hp = 0;
+    this.dismountHorse(player);
     this.totalPlayersKilled++;
 
     this.addBloodParticles(player.x, player.y, '#991b1b', 24);
@@ -817,42 +1433,73 @@ export class GameEngine {
     } else {
       this.addEventLog(`${player.name} bị tiêu diệt vĩnh viễn (không đổi điểm trong 2 phút).`, 'kill');
     }
-    // Never respawns!
   }
 
-  // Instant kill when touching map edge
-  public checkMapEdgeBoundary(player: Player) {
-    if (player.isDead) return;
+  // Map Edge Zone check:
+  // Outer border (<= 1.0): fatal if unarmored (or loses 8 armor durability and bounces inward if armored)
+  // Edge Danger Zone (<= 5.0): entering/staying costs 8 armor durability per second
+  public checkMapEdgeBoundary(player: Player, dt: number) {
+    if (player.isDead || player.isPermanentlyDead) return;
+
+    const inEdgeZone =
+      player.x <= 5.0 ||
+      player.x >= MAP_SIZE - 5.0 ||
+      player.y <= 5.0 ||
+      player.y >= MAP_SIZE - 5.0;
+
+    if (inEdgeZone) {
+      player.edgeZoneTimer = (player.edgeZoneTimer || 0) + dt;
+      if (player.edgeZoneTimer >= 1.0) {
+        player.edgeZoneTimer -= 1.0;
+        if (player.equippedArmor) {
+          this.consumeArmorDurability(player, 8);
+          if (player.isUser) {
+            this.addFloatingText(player.x, player.y, '⚠️ Vùng rìa: -8 Độ bền giáp!', '#f97316');
+          }
+        } else if (player.isUser) {
+          this.addFloatingText(player.x, player.y, '⚠️ CẢNH BÁO: VÙNG RÌA NGUY HIỂM!', '#ef4444');
+        }
+      }
+    } else {
+      player.edgeZoneTimer = 0;
+    }
 
     if (player.x <= 1.0 || player.x >= MAP_SIZE - 1.0 || player.y <= 1.0 || player.y >= MAP_SIZE - 1.0) {
-      if (player.isUser) {
-        this.addEventLog('Bạn chạm phải ranh giới tận cùng thế giới và bị hủy diệt tức thì!', 'system');
+      if (player.equippedArmor) {
+        this.consumeArmorDurability(player, 8);
+        player.x = Math.max(2.0, Math.min(MAP_SIZE - 2.0, player.x));
+        player.y = Math.max(2.0, Math.min(MAP_SIZE - 2.0, player.y));
+        if (player.isUser) {
+          this.addFloatingText(player.x, player.y, '🛡️ Giáp cản rìa (-8 bền)!', '#fbbf24');
+        }
+      } else {
+        if (player.isUser) {
+          this.addEventLog('Bạn chạm phải ranh giới tận cùng thế giới và bị hủy diệt tức thì!', 'system');
+        }
+        this.killPlayer(player);
       }
-      this.killPlayer(player);
     }
   }
 
-  // Respawn Player with 5-second immunity shield
   public respawnPlayer(player: Player) {
+    if (player.isPermanentlyDead) return;
     player.isDead = false;
     player.hp = player.maxHp;
-    player.shieldTimeRemaining = 5.0; // 5 seconds invulnerability!
+    player.shieldTimeRemaining = 5.0;
     player.regenTimer = 0;
+    player.antiRegenDebuff = false;
 
     if (player.isUser) {
-      // Respawn near center or safe sanctuary
       player.x = 1250 + (Math.random() * 20 - 10);
       player.y = 1270 + (Math.random() * 20 - 10);
       this.addEventLog('Bạn đã hồi sinh! Nhận Khiên Miễn Nhiễm trong 5 giây.', 'system');
       this.addFloatingText(player.x, player.y, 'HỒI SINH! KHIÊN 5S', '#38bdf8');
     } else {
-      // Bots spawn safely away from edge
       player.x = 100 + Math.random() * (MAP_SIZE - 200);
       player.y = 100 + Math.random() * (MAP_SIZE - 200);
     }
   }
 
-  // Damage Monster
   public damageMonster(monster: Monster, amount: number, attacker?: Player) {
     if (monster.isDead) return;
 
@@ -865,7 +1512,37 @@ export class GameEngine {
     }
   }
 
-  // Kill Monster
+  private grantPasswordPaper(x: number, y: number, directToUser: boolean) {
+    const romans: ('I' | 'II' | 'III' | 'IV' | 'V')[] = ['I', 'II', 'III', 'IV', 'V'];
+    const missing = romans.filter(r => !this.collectedPapers.has(r));
+    const chosenRoman = missing.length > 0
+      ? missing[Math.floor(Math.random() * missing.length)]
+      : romans[Math.floor(Math.random() * romans.length)];
+
+    const digit = this.passwordGate.requiredCode[chosenRoman];
+    const paper: PasswordPaper = {
+      roman: chosenRoman,
+      digit,
+      collectedAt: Date.now(),
+    };
+
+    if (directToUser) {
+      this.collectedPapers.set(chosenRoman, paper);
+      sound.playPaperFound();
+      this.addEventLog(`📜 TÌM THẤY TỜ GIẤY MẬT KHẨU: [${chosenRoman}]: ${digit}!`, 'paper');
+      this.addFloatingText(x, y, `📜 MẬT KHẨU [${chosenRoman}]: ${digit}`, '#a855f7');
+    } else {
+      this.groundItems.push({
+        id: `paper_${Date.now()}_${Math.random()}`,
+        x,
+        y,
+        type: 'paper',
+        paper,
+      });
+      this.addEventLog(`📜 BOSS rơi ra Tờ Giấy Mật Khẩu [${chosenRoman}] tại (${Math.round(x)}, ${Math.round(y)})!`, 'paper');
+    }
+  }
+
   public killMonster(monster: Monster, killer?: Player) {
     if (monster.isDead) return;
     monster.isDead = true;
@@ -878,31 +1555,29 @@ export class GameEngine {
         killer.magicBalls += 500;
         this.addFloatingText(killer.x, killer.y, '+500 MB (Diệt BOSS)', '#f59e0b');
       }
+
+      // 5% chance for Boss to drop Password Paper
+      if (Math.random() < 0.05) {
+        this.grantPasswordPaper(monster.x, monster.y, Boolean(killer?.isUser));
+      }
     } else {
       if (killer) {
-        killer.magicBalls += 30; // Kill monster gives 30 Magic Balls
+        killer.magicBalls += 30;
         this.addFloatingText(killer.x, killer.y, '+30 MB', '#fbbf24');
       }
     }
 
     this.addBloodParticles(monster.x, monster.y, monster.isBoss ? '#9333ea' : '#ef4444', 20);
-
-    // Remove from active monster list
     this.monsters = this.monsters.filter(m => m.id !== monster.id);
   }
 
-  // Spawn Monster (every 1 second)
   public spawnMonster() {
-    // 0.1% chance for BOSS (1 in 1000)
-    // To ensure exciting gameplay without waiting 1000s, boss also spawns if no boss exists after 60s
     const isBoss = Math.random() < 0.001 || (this.monsters.filter(m => m.isBoss).length === 0 && Math.random() < 0.02);
 
     const user = this.getUserPlayer();
-    // Spawn monster at random position or around active players
     let mx = 60 + Math.random() * (MAP_SIZE - 120);
     let my = 60 + Math.random() * (MAP_SIZE - 120);
 
-    // 40% chance to spawn in broader vicinity of user (e.g. 50-90 units away)
     if (Math.random() < 0.4) {
       const angle = Math.random() * Math.PI * 2;
       const dist = 35 + Math.random() * 50;
@@ -917,7 +1592,7 @@ export class GameEngine {
         y: my,
         vx: 0,
         vy: 0,
-        size: 3, // 3x3 PGrid for BOSS
+        size: 3,
         hp: 2000,
         maxHp: 2000,
         isDead: false,
@@ -938,7 +1613,7 @@ export class GameEngine {
         y: my,
         vx: 0,
         vy: 0,
-        size: 1, // 1x1 PGrid (same size as player)
+        size: 1,
         hp: 120,
         maxHp: 120,
         isDead: false,
@@ -951,9 +1626,7 @@ export class GameEngine {
       this.monsters.push(normalMonster);
     }
 
-    // Keep monster count managed (cap at 120 max active monsters for performance)
     if (this.monsters.length > 120) {
-      // Remove furthest normal monster from user
       let furthestIdx = -1;
       let maxDist = -1;
       for (let i = 0; i < this.monsters.length; i++) {
@@ -971,57 +1644,38 @@ export class GameEngine {
   }
 
   // Hit crafted lever with Soul Slash
+  // Buffed: 50% chance to drop Password Paper!
   public hitCraftedLever(lever: Lever, attacker: Player) {
     if (!lever.isCrafted || lever.isDisposed) return;
-    
+
     lever.craftedHitsRemaining = (lever.craftedHitsRemaining || 2) - 1;
     this.addFloatingText(lever.x, lever.y, `Đòn chém trúng Cần Gạt! (${lever.craftedHitsRemaining}/2)`, '#f59e0b');
 
     if (lever.craftedHitsRemaining <= 0) {
-      // Break lever!
       lever.isDisposed = true;
       this.addBloodParticles(lever.x, lever.y, '#eab308', 20);
-      
-      // Destroyer gets 500 Magic Balls!
+
       attacker.magicBalls += 500;
       this.addFloatingText(lever.x, lever.y, '+500 MB (Phá Cần Gạt Tự Tạo)!', '#fbbf24');
       this.addEventLog(`${attacker.name} đã phá hủy Cần gạt tự tạo (+500 MB)!`, 'lever');
 
-      // 5% chance to drop Password Paper
+      // 50% chance to drop Password Paper (or guaranteed first paper)
       const roll = Math.random();
-      if (roll < 0.05 || this.collectedPapers.size === 0) { // guarantee at least first one or 5%
-        const romans: ('I' | 'II' | 'III' | 'IV' | 'V')[] = ['I', 'II', 'III', 'IV', 'V'];
-        // Pick missing Roman numeral or random
-        const missing = romans.filter(r => !this.collectedPapers.has(r));
-        const chosenRoman = missing.length > 0 
-          ? missing[Math.floor(Math.random() * missing.length)] 
-          : romans[Math.floor(Math.random() * romans.length)];
-        
-        const digit = this.passwordGate.requiredCode[chosenRoman];
-        const paper: PasswordPaper = {
-          roman: chosenRoman,
-          digit,
-          collectedAt: Date.now()
-        };
-
-        this.collectedPapers.set(chosenRoman, paper);
-        sound.playPaperFound();
-        this.addEventLog(`📜 TÌM THẤY TỜ GIẤY MẬT KHẨU: [${chosenRoman}]: ${digit}!`, 'paper');
-        this.addFloatingText(lever.x, lever.y, `📜 MẬT KHẨU [${chosenRoman}]: ${digit}`, '#a855f7');
+      if (roll < 0.50 || this.collectedPapers.size === 0) {
+        this.grantPasswordPaper(lever.x, lever.y, true);
       }
 
       this.rebuildLeverGrid();
     }
   }
 
-  // Verify victory conditions at Password Gate
   public verifyPassword(inputCode: { [key in 'I' | 'II' | 'III' | 'IV' | 'V']: number }): {
     codeMatches: boolean;
     stats: GameVictoryStats;
     message: string;
   } {
     const required = this.passwordGate.requiredCode;
-    const isMatch = 
+    const isMatch =
       inputCode.I === required.I &&
       inputCode.II === required.II &&
       inputCode.III === required.III &&
@@ -1040,14 +1694,10 @@ export class GameEngine {
       return {
         codeMatches: false,
         stats,
-        message: 'Mật khẩu sai! Vui lòng kiểm tra lại 5 ký tự [I] đến [V].'
+        message: 'Mật khẩu sai! Vui lòng kiểm tra lại 5 ký tự [I] đến [V].',
       };
     }
 
-    // Code matches! Now check the 3 conditions:
-    // 1) >= 500 players killed
-    // 2) At least 1 player has >= 20000 MB
-    // 3) At least 1 BOSS killed
     const cond1 = this.totalPlayersKilled >= 500;
     const cond2 = hasPlayerWith20k;
     const cond3 = this.totalBossesKilled >= 1;
@@ -1060,7 +1710,7 @@ export class GameEngine {
       return {
         codeMatches: true,
         stats,
-        message: 'XÁC NHẬN MẬT KHẨU CHÍNH XÁC VÀ ĐẠT TẤT CẢ ĐIỀU KIỆN! CHIẾN THẮNG!'
+        message: 'XÁC NHẬN MẬT KHẨU CHÍNH XÁC VÀ ĐẠT TẤT CẢ ĐIỀU KIỆN! CHIẾN THẮNG!',
       };
     }
 
@@ -1072,30 +1722,154 @@ export class GameEngine {
     return {
       codeMatches: true,
       stats,
-      message: `Mật mã chính xác! Nhưng chưa đủ điều kiện chiến thắng:\n- ${missingList.join('\n- ')}`
+      message: `Mật mã chính xác! Nhưng chưa đủ điều kiện chiến thắng:\n- ${missingList.join('\n- ')}`,
     };
+  }
+
+  private updatePlayerPassiveRegen(player: Player, dt: number) {
+    // 1. Instant Saturation Healing: 3 HP per 1 saturation
+    if (player.hp < player.maxHp && player.saturation >= 1) {
+      this.applySaturationHealing(player);
+    }
+
+    // 2. Natural Passive Regen (blocked by Hồn Trảm's antiRegenDebuff)
+    if (player.antiRegenDebuff || player.hp >= player.maxHp) {
+      return;
+    }
+
+    const hpPct = (player.hp / player.maxHp) * 100;
+    const regenInterval = hpPct > 50 ? 15.0 : hpPct > 25 ? 10.0 : 5.0;
+
+    player.regenTimer = (player.regenTimer || 0) + dt;
+    if (player.regenTimer >= regenInterval) {
+      player.regenTimer -= regenInterval;
+      player.hp = Math.min(player.maxHp, player.hp + 1);
+      if (player.isUser) {
+        this.addFloatingText(player.x, player.y, `+1 HP (${regenInterval}s)`, '#10b981');
+      }
+    }
+  }
+
+  private pickupGroundItemsNear(player: Player) {
+    if (player.isDead || player.isPermanentlyDead) return;
+    for (let i = this.groundItems.length - 1; i >= 0; i--) {
+      const item = this.groundItems[i];
+      const d = Math.hypot(item.x - player.x, item.y - player.y);
+      if (d <= 1.7) {
+        if (item.type === 'apple') {
+          player.inventory.apples += 1;
+          if (player.isUser) {
+            sound.playMagicBallsGain();
+            this.addFloatingText(item.x, item.y, '🍎 +1 Táo', '#fb7185');
+          }
+        } else if (item.type === 'golden_apple') {
+          player.inventory.goldenApples += 1;
+          if (player.isUser) {
+            sound.playMagicBallsGain();
+            this.addFloatingText(item.x, item.y, '🍏 +1 Táo Vàng', '#fbbf24');
+          }
+        } else if (item.type === 'gold_ingot') {
+          player.inventory.goldIngots += 1;
+          if (player.isUser) {
+            sound.playMagicBallsGain();
+            this.addFloatingText(item.x, item.y, '🥇 +1 Thỏi Vàng', '#f59e0b');
+          }
+        } else if (item.type === 'leather') {
+          player.inventory.leather += 1;
+          if (player.isUser) {
+            sound.playMagicBallsGain();
+            this.addFloatingText(item.x, item.y, '🧶 +1 Da Thuộc', '#d97706');
+          }
+        } else if (item.type === 'armor' && item.armor) {
+          this.giveArmorToPlayer(player, item.armor);
+          if (player.isUser) {
+            sound.playMagicBallsGain();
+            this.addFloatingText(item.x, item.y, `🛡️ +${item.armor.name}`, '#38bdf8');
+          }
+        } else if (item.type === 'paper' && item.paper) {
+          if (player.isUser) {
+            this.collectedPapers.set(item.paper.roman, item.paper);
+            sound.playPaperFound();
+            this.addFloatingText(item.x, item.y, `📜 MẬT KHẨU [${item.paper.roman}]: ${item.paper.digit}`, '#a855f7');
+            this.addEventLog(`📜 Nhặt được Tờ Giấy Mật Khẩu [${item.paper.roman}]: ${item.paper.digit}!`, 'paper');
+          } else {
+            continue; // Bots leave password papers for user
+          }
+        }
+        this.groundItems.splice(i, 1);
+      }
+    }
   }
 
   // MAIN UPDATE LOOP (dt in seconds)
   public update(dt: number, input: { up: boolean; down: boolean; left: boolean; right: boolean; shift?: boolean; aimAngle: number }) {
     this.globalTimer += dt;
 
-    // Clear active multi-kill banner after 2.5 seconds
-    if (this.activeMultiKill && (performance.now() / 1000) - this.activeMultiKill.timestamp > 2.5) {
+    if (this.activeMultiKill && performance.now() / 1000 - this.activeMultiKill.timestamp > 2.5) {
       this.activeMultiKill = null;
     }
 
-    // 1. Update Monster Spawn (every 10 seconds as requested)
+    // 1. Update Monster Spawn (every 10 seconds)
     this.monsterSpawnTimer += dt;
     if (this.monsterSpawnTimer >= 10.0) {
       this.monsterSpawnTimer = 0;
       this.spawnMonster();
     }
 
-    // 2. Update User Player
     const user = this.getUserPlayer();
 
-    // SHADOWING MODE: If permanently dead (due to 2-min inactivity), user can move camera freely to spectate
+    // 1b. Spawn scattered Apples periodically (keep ~280 on map, occasionally near user)
+    this.appleSpawnTimer += dt;
+    if (this.appleSpawnTimer >= 8.0) {
+      this.appleSpawnTimer = 0;
+      const appleCount = this.groundItems.filter(g => g.type === 'apple').length;
+      if (appleCount < 300) {
+        let ax = 40 + Math.random() * (MAP_SIZE - 80);
+        let ay = 40 + Math.random() * (MAP_SIZE - 80);
+        if (Math.random() < 0.35) {
+          const angle = Math.random() * Math.PI * 2;
+          const dist = 12 + Math.random() * 28;
+          ax = Math.max(30, Math.min(MAP_SIZE - 30, user.x + Math.cos(angle) * dist));
+          ay = Math.max(30, Math.min(MAP_SIZE - 30, user.y + Math.sin(angle) * dist));
+        }
+        this.groundItems.push({
+          id: `apple_${Date.now()}_${Math.random()}`,
+          x: ax,
+          y: ay,
+          type: 'apple',
+        });
+      }
+    }
+
+    // 1c. Replenish wild horses periodically if population drops
+    this.horseSpawnTimer += dt;
+    if (this.horseSpawnTimer >= 15.0) {
+      this.horseSpawnTimer = 0;
+      if (this.horses.length < 35) {
+        let hx = 50 + Math.random() * (MAP_SIZE - 100);
+        let hy = 50 + Math.random() * (MAP_SIZE - 100);
+        if (Math.random() < 0.3) {
+          const angle = Math.random() * Math.PI * 2;
+          const dist = 20 + Math.random() * 35;
+          hx = Math.max(35, Math.min(MAP_SIZE - 35, user.x + Math.cos(angle) * dist));
+          hy = Math.max(35, Math.min(MAP_SIZE - 35, user.y + Math.sin(angle) * dist));
+        }
+        this.horses.push({
+          id: `horse_${Date.now()}_${Math.random()}`,
+          x: hx,
+          y: hy,
+          vx: 0,
+          vy: 0,
+          size: 1.4,
+          hp: 150,
+          maxHp: 150,
+          isDead: false,
+          speed: 13.5,
+        });
+      }
+    }
+
+    // 2. Update User Player
     if (user.isPermanentlyDead) {
       let dx = 0;
       let dy = 0;
@@ -1108,11 +1882,10 @@ export class GameEngine {
         dx /= Math.SQRT2;
         dy /= Math.SQRT2;
       }
-      const ghostSpeed = 16.0; // Spectator ghost speed
+      const ghostSpeed = 16.0;
       user.x = Math.max(15, Math.min(MAP_SIZE - 15, user.x + dx * ghostSpeed * dt));
       user.y = Math.max(15, Math.min(MAP_SIZE - 15, user.y + dy * ghostSpeed * dt));
     } else if (!user.isDead) {
-      // INACTIVITY CHECK: If score doesn't change in 2 minutes (120s), eliminated permanently!
       if (user.lastScore === undefined) {
         user.lastScore = user.magicBalls;
         user.timeSinceScoreChange = 0;
@@ -1140,41 +1913,53 @@ export class GameEngine {
         dy /= len;
       }
 
-      // SPRINT MECHANIC: Hold Shift to sprint.
-      // Rule: Khi kích hoạt chạy nhanh thì sẽ mất luôn 5 Magic Balls ngay khi kích hoạt (chống bug thả nút trước 5 giây).
-      // Mỗi 5 giây chạy tiếp theo sẽ trừ thêm 5 MB.
-      let speed = 7.5;
+      const mountedHorse = this.getMountedHorse(user);
+      const baseSpeed = mountedHorse ? mountedHorse.speed : 7.5;
+      const sprintSpeed = mountedHorse ? mountedHorse.speed + 2.5 : 12.0;
+
+      // SPRINT MECHANIC:
+      // If saturation >= 1, consume 1 saturation / 5s instead of 5 Magic Balls / 5s!
+      // Charged immediately upon activation to prevent hold-release exploit.
+      let speed = baseSpeed;
       const isMoving = dx !== 0 || dy !== 0;
       const wantsToSprint = Boolean(input.shift) && isMoving;
       if (wantsToSprint) {
         if (!user.isSprinting) {
-          // Newly activating sprint: must have >= 5 MB, charge 5 MB upfront!
-          if (user.magicBalls >= 5) {
+          if (user.saturation >= 1) {
+            user.saturation -= 1;
+            user.isSprinting = true;
+            user.sprintDuration = 0;
+            this.addFloatingText(user.x, user.y, '-1 Bão hòa (Bứt tốc)', '#4ade80');
+            speed = sprintSpeed;
+          } else if (user.magicBalls >= 5) {
             user.magicBalls -= 5;
             user.isSprinting = true;
             user.sprintDuration = 0;
             this.addFloatingText(user.x, user.y, '-5 MB (Bứt tốc)', '#f59e0b');
-            speed = 12.0;
+            speed = sprintSpeed;
           } else {
             user.isSprinting = false;
             user.sprintDuration = 0;
           }
         } else {
-          // Already sprinting: maintain sprint
           user.sprintDuration = (user.sprintDuration || 0) + dt;
           if (user.sprintDuration >= 5.0) {
             user.sprintDuration -= 5.0;
-            if (user.magicBalls >= 5) {
+            if (user.saturation >= 1) {
+              user.saturation -= 1;
+              this.addFloatingText(user.x, user.y, '-1 Bão hòa (Duy trì)', '#4ade80');
+              speed = sprintSpeed;
+            } else if (user.magicBalls >= 5) {
               user.magicBalls -= 5;
               this.addFloatingText(user.x, user.y, '-5 MB (Duy trì)', '#f59e0b');
-              speed = 12.0;
+              speed = sprintSpeed;
             } else {
               user.isSprinting = false;
               user.sprintDuration = 0;
-              this.addFloatingText(user.x, user.y, 'Hết Magic Balls!', '#ef4444');
+              this.addFloatingText(user.x, user.y, 'Hết Bão hòa & Magic Balls!', '#ef4444');
             }
           } else {
-            speed = 12.0;
+            speed = sprintSpeed;
           }
         }
       } else {
@@ -1185,16 +1970,16 @@ export class GameEngine {
       user.x += dx * speed * dt;
       user.y += dy * speed * dt;
 
-      // Wall collisions
       this.resolveWallCollisions(user);
-
-      // Map boundary check: touching edge = INSTANT DEATH!
-      this.checkMapEdgeBoundary(user);
-
-      // Decrement timers
-      if (user.shieldTimeRemaining > 0) {
-        user.shieldTimeRemaining = Math.max(0, user.shieldTimeRemaining - dt);
+      if (mountedHorse) {
+        mountedHorse.x = user.x;
+        mountedHorse.y = user.y;
       }
+
+      this.checkMapEdgeBoundary(user, dt);
+      this.pickupGroundItemsNear(user);
+
+      if (user.shieldTimeRemaining > 0) user.shieldTimeRemaining = Math.max(0, user.shieldTimeRemaining - dt);
       if (user.attackCooldown > 0) user.attackCooldown = Math.max(0, user.attackCooldown - dt);
       if (user.soulSlashCooldown > 0) user.soulSlashCooldown = Math.max(0, user.soulSlashCooldown - dt);
       if (user.soulHealCooldown > 0) user.soulHealCooldown = Math.max(0, user.soulHealCooldown - dt);
@@ -1205,19 +1990,10 @@ export class GameEngine {
         user.weaponSkillCooldown = Math.max(0, user.weaponSkillCooldown - dt);
       }
 
-      // Passive HP Regen: 1 HP every 15 seconds
-      user.regenTimer = (user.regenTimer || 0) + dt;
-      if (user.regenTimer >= 15.0) {
-        user.regenTimer -= 15.0;
-        if (user.hp < user.maxHp) {
-          user.hp = Math.min(user.maxHp, user.hp + 1);
-          this.addFloatingText(user.x, user.y, '+1 HP (Hồi phục)', '#10b981');
-        }
-      }
+      this.updatePlayerPassiveRegen(user, dt);
     }
 
-    // 3. Update Levers (cooldowns & copper oxidation)
-    // Run full check on levers near player and sample others
+    // 3. Update Levers
     for (let i = 0; i < this.levers.length; i++) {
       const lever = this.levers[i];
       if (lever.isDisposed) continue;
@@ -1226,27 +2002,28 @@ export class GameEngine {
         lever.cooldownRemaining = Math.max(0, lever.cooldownRemaining - dt);
       }
 
-      // Copper oxidation: increases 1% every 1.5 seconds (~150 seconds to full oxidization)
       if (lever.type === 'copper') {
-        lever.oxidationPercent = (lever.oxidationPercent || 0) + (dt / 1.5);
+        lever.oxidationPercent = (lever.oxidationPercent || 0) + dt / 1.5;
         if (lever.oxidationPercent >= 100) {
-          lever.isDisposed = true; // vanished!
+          lever.isDisposed = true;
           this.addEventLog('Một Cần gạt đồng đã bị oxy hóa 100% và biến mất hoàn toàn!', 'lever');
         }
       }
     }
 
-    // 4. Update Nearby Bots (Active AI within radius 40 of user)
-    // And batch-update distant bots
+    // 4. Update Bots
     this.updateBots(dt, user);
 
-    // 5. Update Monsters
+    // 5. Update Wild Horses
+    this.updateHorses(dt);
+
+    // 6. Update Monsters
     this.updateMonsters(dt, user);
 
-    // 6. Update Projectiles
+    // 7. Update Projectiles
     this.updateProjectiles(dt);
 
-    // 7. Update Particles
+    // 8. Update Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.x += p.vx * dt;
@@ -1257,7 +2034,7 @@ export class GameEngine {
       }
     }
 
-    // 8. Update Floating Texts
+    // 9. Update Floating Texts
     for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
       const ft = this.floatingTexts[i];
       ft.y -= 1.2 * dt;
@@ -1268,9 +2045,44 @@ export class GameEngine {
     }
   }
 
+  private updateHorses(dt: number) {
+    for (const horse of this.horses) {
+      if (horse.isDead) continue;
+
+      if (horse.riderId) {
+        const rider = this.players.find(p => p.id === horse.riderId);
+        if (!rider || rider.isDead || rider.isPermanentlyDead) {
+          horse.riderId = undefined;
+        } else {
+          horse.x = rider.x;
+          horse.y = rider.y;
+        }
+        continue;
+      }
+
+      // Wild horse roaming (faster wander)
+      if (Math.random() < 0.025 || (horse.vx === 0 && horse.vy === 0)) {
+        const angle = Math.random() * Math.PI * 2;
+        const roamSpeed = horse.speed * 0.55;
+        horse.vx = Math.cos(angle) * roamSpeed;
+        horse.vy = Math.sin(angle) * roamSpeed;
+      }
+
+      horse.x += horse.vx * dt;
+      horse.y += horse.vy * dt;
+
+      const margin = 20;
+      if (horse.x < margin) { horse.x = margin; horse.vx = Math.abs(horse.vx); }
+      if (horse.x > MAP_SIZE - margin) { horse.x = MAP_SIZE - margin; horse.vx = -Math.abs(horse.vx); }
+      if (horse.y < margin) { horse.y = margin; horse.vy = Math.abs(horse.vy); }
+      if (horse.y > MAP_SIZE - margin) { horse.y = MAP_SIZE - margin; horse.vy = -Math.abs(horse.vy); }
+
+      this.resolveWallCollisions(horse);
+    }
+  }
+
   public resolveWallCollisions(entity: { x: number; y: number; size: number }) {
     const half = entity.size / 2;
-    // Check against nearby walls using spatial grid (ultra-fast)
     const nearbyWalls = this.wallGrid.queryRadius(entity.x, entity.y, 20);
     for (const wall of nearbyWalls) {
       if (
@@ -1279,11 +2091,10 @@ export class GameEngine {
         entity.y + half > wall.y &&
         entity.y - half < wall.y + wall.height
       ) {
-        // Simple push-out
-        const overlapL = (entity.x + half) - wall.x;
-        const overlapR = (wall.x + wall.width) - (entity.x - half);
-        const overlapT = (entity.y + half) - wall.y;
-        const overlapB = (wall.y + wall.height) - (entity.y - half);
+        const overlapL = entity.x + half - wall.x;
+        const overlapR = wall.x + wall.width - (entity.x - half);
+        const overlapT = entity.y + half - wall.y;
+        const overlapB = wall.y + wall.height - (entity.y - half);
         const minOverlap = Math.min(overlapL, overlapR, overlapT, overlapB);
 
         if (minOverlap === overlapL) entity.x = wall.x - half;
@@ -1294,14 +2105,23 @@ export class GameEngine {
     }
   }
 
+  private getBotCraftablePair(bot: Player): [string, string] | null {
+    if (bot.inventory.apples >= 1 && bot.inventory.goldIngots >= 1) return ['apple', 'gold_ingot'];
+    if (bot.inventory.leather >= 2) return ['leather', 'leather'];
+    const chainmailCount =
+      (bot.equippedArmor?.type === 'chainmail' ? 1 : 0) +
+      bot.inventory.armors.filter(a => a.type === 'chainmail').length;
+    if (chainmailCount >= 2) return ['armor_chainmail', 'armor_chainmail'];
+    return null;
+  }
+
   private updateBots(dt: number, user: Player) {
-    const activeRadius = 45; // Units around user where bots run full reactive simulation
+    const activeRadius = 45;
 
     for (let i = 1; i < this.players.length; i++) {
       const bot = this.players[i];
       if (bot.isDead || bot.isPermanentlyDead) continue;
 
-      // Inactivity check for bots: 2 minutes without score change = permanent elimination
       if (bot.lastScore === undefined) {
         bot.lastScore = bot.magicBalls;
         bot.timeSinceScoreChange = 0;
@@ -1317,9 +2137,7 @@ export class GameEngine {
         }
       }
 
-      if (bot.shieldTimeRemaining > 0) {
-        bot.shieldTimeRemaining = Math.max(0, bot.shieldTimeRemaining - dt);
-      }
+      if (bot.shieldTimeRemaining > 0) bot.shieldTimeRemaining = Math.max(0, bot.shieldTimeRemaining - dt);
       if (bot.attackCooldown > 0) bot.attackCooldown = Math.max(0, bot.attackCooldown - dt);
       if (bot.soulSlashCooldown > 0) bot.soulSlashCooldown = Math.max(0, bot.soulSlashCooldown - dt);
       if (bot.soulHealCooldown > 0) bot.soulHealCooldown = Math.max(0, bot.soulHealCooldown - dt);
@@ -1327,24 +2145,15 @@ export class GameEngine {
         bot.weaponSkillCooldown = Math.max(0, bot.weaponSkillCooldown - dt);
       }
 
-      // Passive HP Regen: 1 HP every 15 seconds
-      bot.regenTimer = (bot.regenTimer || 0) + dt;
-      if (bot.regenTimer >= 15.0) {
-        bot.regenTimer -= 15.0;
-        if (bot.hp < bot.maxHp) {
-          bot.hp = Math.min(bot.maxHp, bot.hp + 1);
-        }
-      }
+      this.updatePlayerPassiveRegen(bot, dt);
 
       const distToUser = Math.hypot(bot.x - user.x, bot.y - user.y);
 
       if (distToUser <= activeRadius) {
-        // FULL REACTIVE AI FOR NEARBY BOTS
         this.runReactiveBotAI(bot, dt, user);
       }
     }
 
-    // BATCH-UPDATE DISTANT BOTS: update 60 distant bots per frame
     const batchSize = 60;
     for (let count = 0; count < batchSize; count++) {
       this.distantBotIndex++;
@@ -1352,7 +2161,7 @@ export class GameEngine {
         this.distantBotIndex = 1;
       }
       const bot = this.players[this.distantBotIndex];
-      if (bot.isDead) continue;
+      if (bot.isDead || bot.isPermanentlyDead) continue;
 
       const distToUser = Math.hypot(bot.x - user.x, bot.y - user.y);
       if (distToUser > activeRadius) {
@@ -1361,36 +2170,64 @@ export class GameEngine {
     }
   }
 
-  // Reactive AI for bots near player
   private runReactiveBotAI(bot: Player, dt: number, user: Player) {
     const distToUser = Math.hypot(bot.x - user.x, bot.y - user.y);
 
-    // Decrement bot shield skill cooldown
     if (bot.shieldSkillCooldown && bot.shieldSkillCooldown > 0) {
       bot.shieldSkillCooldown = Math.max(0, bot.shieldSkillCooldown - dt);
     }
 
-    // 0. Survival: Use Shield Skill (650 MB) if HP < 50, has >= 650 MB, no shield active
+    // 0. Bot Survival: Shield Skill
     if (bot.hp < 50 && bot.magicBalls >= 650 && bot.shieldTimeRemaining <= 0 && (!bot.shieldSkillCooldown || bot.shieldSkillCooldown <= 0)) {
       this.castShield(bot);
     }
 
-    // 1. Survival: Equip Hồn Hồi if bot has >= 650 MB and doesn't have it equipped yet
-    if (bot.magicBalls >= 650 && !bot.hasSoulHeal && Math.random() < 0.05) {
+    // 0b. Bot eats food when damaged or low saturation
+    if (bot.hp < 75 || bot.saturation < 10) {
+      if (bot.inventory.apples > 0) {
+        this.eatApple(bot);
+      } else if (bot.inventory.goldenApples > 0 && (bot.hp < 55 || bot.saturation < 5)) {
+        this.eatGoldenApple(bot);
+      }
+    }
+
+    // 0c. Bot feeds/mounts horse if nearby, or heals mounted horse
+    const mountedHorse = this.getMountedHorse(bot);
+    if (mountedHorse && mountedHorse.hp < 120 && bot.inventory.apples > 0) {
+      this.feedHorseApple(bot, mountedHorse);
+    } else if (!mountedHorse && bot.inventory.goldenApples > 0) {
+      const nearbyHorse = this.getNearestHorse(bot.x, bot.y, 4.5);
+      if (nearbyHorse && !nearbyHorse.riderId) {
+        this.feedHorseGoldenApple(bot, nearbyHorse);
+      }
+    }
+
+    // 0d. Bot uses Hồn Hồi (or cleanses anti-regen debuff!)
+    if (bot.antiRegenDebuff && (bot.hasSoulHeal || bot.magicBalls >= 650)) {
+      this.castSoulHeal(bot);
+    } else if (bot.magicBalls >= 650 && !bot.hasSoulHeal && Math.random() < 0.05) {
       this.castSoulHeal(bot);
     }
 
-    // 2. AGGRO RETALIATION CHECK:
-    // If attacked, bot retaliates until target is > 100 PGrid away or target dies, ignoring levers!
+    // 0e. Bot picks up nearby ground items (apples, leather, dropped armor)
+    this.pickupGroundItemsNear(bot);
+
+    // 0f. Bot crafts at Crafting Machine if within range and has recipe
+    const distToCrafter = Math.hypot(bot.x - this.craftingMachine.x, bot.y - this.craftingMachine.y);
+    const craftPair = this.getBotCraftablePair(bot);
+    if (craftPair && distToCrafter <= 6.5) {
+      this.craftInMachine(bot, craftPair[0], craftPair[1]);
+    }
+
+    // 1. AGGRO RETALIATION CHECK
     let aggroTarget: Player | null = null;
     if (bot.aggroTargetId) {
       const candidate = this.players.find(p => p.id === bot.aggroTargetId);
-      if (candidate && !candidate.isDead) {
+      if (candidate && !candidate.isDead && !candidate.isPermanentlyDead) {
         const d = Math.hypot(candidate.x - bot.x, candidate.y - bot.y);
         if (d <= 100) {
           aggroTarget = candidate;
         } else {
-          // Lost track (> 100 PGrid away)
           bot.aggroTargetId = undefined;
         }
       } else {
@@ -1398,16 +2235,13 @@ export class GameEngine {
       }
     }
 
-    // 3. Find target lever
+    // 2. Find target lever
     let targetLever: Lever | null = null;
     if (!aggroTarget) {
       if (bot.targetLeverId) {
         const cached = this.levers.find(l => l.id === bot.targetLeverId && !l.isDisposed && l.cooldownRemaining <= 0 && !l.isCrafted);
-        if (cached) {
-          targetLever = cached;
-        } else {
-          bot.targetLeverId = undefined;
-        }
+        if (cached) targetLever = cached;
+        else bot.targetLeverId = undefined;
       }
 
       if (!targetLever) {
@@ -1421,68 +2255,87 @@ export class GameEngine {
             targetLever = l;
           }
         }
-        if (targetLever) {
-          bot.targetLeverId = targetLever.id;
-        }
+        if (targetLever) bot.targetLeverId = targetLever.id;
       }
     }
 
-    // 4. Target Enemy Selection:
-    // Rule 1: Bot bị tấn công sẽ truy kích người tấn công (cho đến khi > 100 PGrid hoặc chết)
-    // Rule 2: Bot còn 30 giây để thay đổi Magic Balls (timeSinceScoreChange >= 90s) -> Gặp bất kỳ người chơi nào đều tiêu diệt!
-    // Rule 3: Bot thấy người chơi lại gần cần gạt cũng chủ động tấn công, dù có bị đánh hay chưa
-    // Rule 4: Người chơi ở xa cần gạt và không tấn công bot thì bot sẽ phớt lờ và đi tìm cần gạt
+    // 3. Target Enemy Selection
     let targetEnemy: Player | Monster | null = null;
-
-    const isDesperateForPoints = (bot.timeSinceScoreChange || 0) >= 90; // <= 30 giây còn lại!
+    const isDesperateForPoints = (bot.timeSinceScoreChange || 0) >= 90;
 
     if (aggroTarget && aggroTarget.shieldTimeRemaining <= 0) {
-      // Ưu tiên 1: Trực tiếp phản đòn kẻ đã tấn công mình!
       targetEnemy = aggroTarget;
-    } else if (isDesperateForPoints) {
-      // Ưu tiên 2 (MỚI): Còn 30s để đổi điểm -> Gặp bất kỳ người chơi nào (user hoặc bot) đều sẽ tiêu diệt!
-      let closestPlayer: Player | null = null;
-      let minTargetDist = 24; // Tầm phát hiện người chơi khi cuồng sát
+    }
 
-      // Kiểm tra user
+    if (!targetEnemy && isDesperateForPoints) {
+      // CUỒNG SÁT: Hunt bots, monsters (including boss), AND the user!
+      let closestTarget: Player | Monster | null = null;
+      let minHuntDist = 30;
+
       if (!user.isDead && !user.isPermanentlyDead && user.shieldTimeRemaining <= 0) {
-        if (distToUser < minTargetDist) {
-          minTargetDist = distToUser;
-          closestPlayer = user;
+        if (distToUser < minHuntDist) {
+          minHuntDist = distToUser;
+          closestTarget = user;
         }
       }
 
-      // Kiểm tra các người chơi bot khác gần kề
-      for (let i = 1; i < Math.min(250, this.players.length); i++) {
+      for (let i = 1; i < this.players.length; i++) {
         const other = this.players[i];
         if (other.id === bot.id || other.isDead || other.isPermanentlyDead || other.shieldTimeRemaining > 0) continue;
+        if (Math.abs(other.x - bot.x) > minHuntDist || Math.abs(other.y - bot.y) > minHuntDist) continue;
         const d = Math.hypot(other.x - bot.x, other.y - bot.y);
-        if (d < minTargetDist) {
-          minTargetDist = d;
-          closestPlayer = other;
+        if (d < minHuntDist) {
+          minHuntDist = d;
+          closestTarget = other;
         }
       }
 
-      if (closestPlayer) {
-        targetEnemy = closestPlayer;
+      for (const m of this.monsters) {
+        if (m.isDead) continue;
+        if (Math.abs(m.x - bot.x) > minHuntDist || Math.abs(m.y - bot.y) > minHuntDist) continue;
+        const d = Math.hypot(m.x - bot.x, m.y - bot.y);
+        if (d < minHuntDist) {
+          minHuntDist = d;
+          closestTarget = m;
+        }
       }
+
+      if (closestTarget) targetEnemy = closestTarget;
     }
 
     if (!targetEnemy) {
-      // Ưu tiên 3: Kiểm tra xem người chơi có đang lại gần cần gạt trong tầm nhìn của bot không
       const userNearLevers = this.leverGrid.queryRadius(user.x, user.y, 4.5);
       const isUserNearAnyLever = userNearLevers.some(l => !l.isDisposed);
-      const isUserNearBotTargetLever = targetLever 
-        ? Math.hypot(targetLever.x - user.x, targetLever.y - user.y) <= 6.0 
+      const isUserNearBotTargetLever = targetLever
+        ? Math.hypot(targetLever.x - user.x, targetLever.y - user.y) <= 6.0
         : false;
 
       const isUserContestingLever = (isUserNearBotTargetLever || isUserNearAnyLever) && distToUser < 18;
+      const canTargetUserAtLever =
+        isUserContestingLever &&
+        !user.isDead &&
+        !user.isPermanentlyDead &&
+        user.shieldTimeRemaining <= 0;
 
-      if (isUserContestingLever && !user.isDead && user.shieldTimeRemaining <= 0) {
-        // Thấy người chơi lại gần cần gạt -> Tấn công ngay!
+      // Bots also proactively attack nearby other bots
+      let closestBot: Player | null = null;
+      let minBotDist = 14;
+      for (let i = 1; i < this.players.length; i++) {
+        const other = this.players[i];
+        if (other.id === bot.id || other.isDead || other.isPermanentlyDead || other.shieldTimeRemaining > 0) continue;
+        if (Math.abs(other.x - bot.x) > minBotDist || Math.abs(other.y - bot.y) > minBotDist) continue;
+        const d = Math.hypot(other.x - bot.x, other.y - bot.y);
+        if (d < minBotDist) {
+          minBotDist = d;
+          closestBot = other;
+        }
+      }
+
+      if (canTargetUserAtLever && (!closestBot || distToUser <= minBotDist)) {
         targetEnemy = user;
+      } else if (closestBot) {
+        targetEnemy = closestBot;
       } else {
-        // Người chơi không lại gần cần gạt và không đánh bot: bot chỉ tự vệ trước quái vật gần kề
         for (const m of this.monsters) {
           if (m.isDead) continue;
           const d = Math.hypot(m.x - bot.x, m.y - bot.y);
@@ -1494,123 +2347,159 @@ export class GameEngine {
       }
     }
 
+    // Helper for bot movement speed (mounted horse vs sprinting with saturation/MB vs normal)
+    const moveBot = (angle: number, wantsSprint: boolean) => {
+      const baseSpeed = mountedHorse ? mountedHorse.speed : 6.2;
+      const sprintSpeed = mountedHorse ? mountedHorse.speed + 2.0 : 10.5;
+      let botSpeed = baseSpeed;
+
+      if (wantsSprint && (bot.saturation >= 1 || bot.magicBalls >= 5)) {
+        if (!bot.isSprinting) {
+          if (bot.saturation >= 1) {
+            bot.saturation -= 1;
+            bot.isSprinting = true;
+            bot.sprintDuration = 0;
+            botSpeed = sprintSpeed;
+          } else if (bot.magicBalls >= 5) {
+            bot.magicBalls -= 5;
+            bot.isSprinting = true;
+            bot.sprintDuration = 0;
+            botSpeed = sprintSpeed;
+          }
+        } else {
+          bot.sprintDuration = (bot.sprintDuration || 0) + dt;
+          if (bot.sprintDuration >= 5.0) {
+            bot.sprintDuration -= 5.0;
+            if (bot.saturation >= 1) {
+              bot.saturation -= 1;
+              botSpeed = sprintSpeed;
+            } else if (bot.magicBalls >= 5) {
+              bot.magicBalls -= 5;
+              botSpeed = sprintSpeed;
+            } else {
+              bot.isSprinting = false;
+              bot.sprintDuration = 0;
+            }
+          } else {
+            botSpeed = sprintSpeed;
+          }
+        }
+      } else {
+        bot.isSprinting = false;
+        bot.sprintDuration = 0;
+      }
+
+      bot.x += Math.cos(angle) * botSpeed * dt;
+      bot.y += Math.sin(angle) * botSpeed * dt;
+    };
+
     if (targetEnemy) {
-      // Fight enemy!
       const ex = targetEnemy.x;
       const ey = targetEnemy.y;
       const angle = Math.atan2(ey - bot.y, ex - bot.x);
       const enemyDist = Math.hypot(ex - bot.x, ey - bot.y);
 
-      // 1. Ranged weapon special skill
       if (bot.equippedWeapon.isRanged && (!bot.weaponSkillCooldown || bot.weaponSkillCooldown <= 0) && enemyDist < 25 && Math.random() < 0.1) {
         this.castWeaponSpecialSkill(bot, angle, ex, ey);
       } else if (bot.magicBalls >= 500 && enemyDist < 12 && bot.soulSlashCooldown <= 0 && Math.random() < 0.05) {
-        // 2. Hồn Trảm
         this.castSoulSlash(bot, angle);
       } else {
         const canBotAttack = enemyDist <= Math.max(25.0, bot.equippedWeapon.range);
 
         if (canBotAttack && bot.attackCooldown <= 0) {
-          // Normal attack with distance scaling
           this.attackWithEquippedWeapon(bot, angle, ex, ey);
         } else {
-          // Bot sprint: costs 5 Magic Balls upfront immediately upon activation, then 5 MB per 5s
-          let botSpeed = 6.2;
-          const botWantsToSprint = bot.magicBalls >= 5 && enemyDist > 2.5;
-          if (botWantsToSprint) {
-            if (!bot.isSprinting) {
-              bot.magicBalls -= 5;
-              bot.isSprinting = true;
-              bot.sprintDuration = 0;
-              botSpeed = 10.5;
-            } else {
-              bot.sprintDuration = (bot.sprintDuration || 0) + dt;
-              if (bot.sprintDuration >= 5.0) {
-                bot.sprintDuration -= 5.0;
-                if (bot.magicBalls >= 5) {
-                  bot.magicBalls -= 5;
-                  botSpeed = 10.5;
-                } else {
-                  bot.isSprinting = false;
-                  bot.sprintDuration = 0;
-                }
-              } else {
-                botSpeed = 10.5;
-              }
-            }
-          } else {
-            bot.isSprinting = false;
-            bot.sprintDuration = 0;
-          }
-
-          bot.x += Math.cos(angle) * botSpeed * dt;
-          bot.y += Math.sin(angle) * botSpeed * dt;
+          moveBot(angle, enemyDist > 2.5);
         }
       }
+    } else if (craftPair && distToCrafter < 35) {
+      // Bot walks to Crafting Machine to craft!
+      const angle = Math.atan2(this.craftingMachine.y - bot.y, this.craftingMachine.x - bot.x);
+      moveBot(angle, false);
     } else if (targetLever) {
-      // Move towards lever
       const angle = Math.atan2(targetLever.y - bot.y, targetLever.x - bot.x);
       const leverDist = Math.hypot(targetLever.x - bot.x, targetLever.y - bot.y);
 
       if (leverDist <= 2.2) {
-        // Pull lever!
         this.pullOrCleanLever(bot, targetLever);
         bot.targetLeverId = undefined;
       } else {
-        const botSpeed = 6.0;
-        bot.x += Math.cos(angle) * botSpeed * dt;
-        bot.y += Math.sin(angle) * botSpeed * dt;
+        moveBot(angle, false);
       }
     } else {
-      // Wander safely
-      if (Math.random() < 0.02) {
-        const wanderAngle = Math.random() * Math.PI * 2;
-        bot.vx = Math.cos(wanderAngle) * 4.0;
-        bot.vy = Math.sin(wanderAngle) * 4.0;
+      // Check if an apple is nearby to pick up
+      let nearbyApple: GroundItem | null = null;
+      let appleDist = 12;
+      for (const item of this.groundItems) {
+        if (item.type !== 'apple') continue;
+        const d = Math.hypot(item.x - bot.x, item.y - bot.y);
+        if (d < appleDist) {
+          appleDist = d;
+          nearbyApple = item;
+        }
       }
-      bot.x += bot.vx * dt;
-      bot.y += bot.vy * dt;
+
+      if (nearbyApple) {
+        const angle = Math.atan2(nearbyApple.y - bot.y, nearbyApple.x - bot.x);
+        moveBot(angle, false);
+      } else {
+        if (Math.random() < 0.02) {
+          const wanderAngle = Math.random() * Math.PI * 2;
+          bot.vx = Math.cos(wanderAngle) * 4.0;
+          bot.vy = Math.sin(wanderAngle) * 4.0;
+        }
+        bot.x += bot.vx * dt;
+        bot.y += bot.vy * dt;
+      }
     }
 
-    // BOT SAFETY RULE: Bots NEVER touch the edge of the map!
     const edgeMargin = 25;
     if (bot.x < edgeMargin) { bot.x = edgeMargin; bot.vx = 4; }
     if (bot.x > MAP_SIZE - edgeMargin) { bot.x = MAP_SIZE - edgeMargin; bot.vx = -4; }
     if (bot.y < edgeMargin) { bot.y = edgeMargin; bot.vy = 4; }
     if (bot.y > MAP_SIZE - edgeMargin) { bot.y = MAP_SIZE - edgeMargin; bot.vy = -4; }
 
-    // BOT WALL COLLISION RULE: Bots cannot pass through walls!
     this.resolveWallCollisions(bot);
+    if (mountedHorse) {
+      mountedHorse.x = bot.x;
+      mountedHorse.y = bot.y;
+    }
   }
 
-  // Macro AI for distant bots across the 2500x2500 world to simulate live active competition
   private runMacroBotAI(bot: Player) {
-    // Distant bot pulls nearby levers if available
     if (Math.random() < 0.25) {
       const nearbyLevers = this.leverGrid.queryRadius(bot.x, bot.y, 30);
       for (const l of nearbyLevers) {
         if (!l.isDisposed && l.cooldownRemaining <= 0 && !l.isCrafted) {
           l.cooldownRemaining = l.cooldownDuration;
           bot.magicBalls += l.ballsReward;
+          // Macro bots also get lever drop rolls
+          if (Math.random() < 0.05) bot.inventory.goldenApples += 1;
+          if (Math.random() < 0.10) bot.inventory.goldIngots += 1;
+          if (l.type === 'iron' && Math.random() < 0.04) this.giveArmorToPlayer(bot, createArmor('chainmail'));
+          if (l.type === 'iron' && Math.random() < 0.02) this.giveArmorToPlayer(bot, createArmor('iron'));
+          if (l.type === 'diamond' && Math.random() < 0.03) this.giveArmorToPlayer(bot, createArmor('diamond'));
+          if (l.type === 'gold' && Math.random() < 0.02) this.giveArmorToPlayer(bot, createArmor('gold'));
+          if (l.type === 'ultimate' && Math.random() < 0.015) this.giveArmorToPlayer(bot, createArmor('ancient'));
           break;
         }
       }
     }
 
-    // Distant bot buys weapon upgrades if they have enough Magic Balls
-    if (bot.magicBalls > 1000 && bot.equippedWeapon.id === 'fists') {
-      bot.equippedWeapon = WEAPONS.iron_sword;
-    } else if (bot.magicBalls > 2000 && bot.equippedWeapon.id === 'iron_sword') {
+    if (bot.magicBalls > 800 && bot.equippedWeapon.id === 'fists') {
+      bot.equippedWeapon = Math.random() < 0.5 ? WEAPONS.iron_sword : WEAPONS.battle_axe;
+    } else if (bot.magicBalls > 2000 && (bot.equippedWeapon.id === 'iron_sword' || bot.equippedWeapon.id === 'battle_axe')) {
       bot.equippedWeapon = WEAPONS.pistol;
+    } else if (bot.magicBalls > 3600 && bot.equippedWeapon.id === 'pistol') {
+      bot.equippedWeapon = WEAPONS.ice_cannon;
+    } else if (bot.magicBalls > 6000 && bot.equippedWeapon.id === 'ice_cannon') {
+      bot.equippedWeapon = WEAPONS.flame_scythe;
     }
 
-    // Distant skirmishes: 2% chance per tick to fight a distant monster or bot
     if (Math.random() < 0.02) {
       if (Math.random() < 0.4) {
-        // Killed a monster
         bot.magicBalls += 30;
       } else if (Math.random() < 0.1) {
-        // Bot died in distant skirmish
         this.totalPlayersKilled++;
         if (bot.magicBalls >= 750) {
           bot.magicBalls -= 750;
@@ -1621,12 +2510,10 @@ export class GameEngine {
       }
     }
 
-    // Keep away from map edges
     bot.x = Math.max(30, Math.min(MAP_SIZE - 30, bot.x + (Math.random() * 6 - 3)));
     bot.y = Math.max(30, Math.min(MAP_SIZE - 30, bot.y + (Math.random() * 6 - 3)));
   }
 
-  // Monsters Update
   private updateMonsters(dt: number, user: Player) {
     for (let i = 0; i < this.monsters.length; i++) {
       const monster = this.monsters[i];
@@ -1636,12 +2523,10 @@ export class GameEngine {
         monster.attackCooldown = Math.max(0, monster.attackCooldown - dt);
       }
 
-      // Find closest player (user or bot)
       let closestTarget: Player | null = null;
-      let minDist = monster.isBoss ? 40 : 25; // Boss has larger aggro radius
+      let minDist = monster.isBoss ? 40 : 25;
 
-      // Check user
-      if (!user.isDead && user.shieldTimeRemaining <= 0) {
+      if (!user.isDead && !user.isPermanentlyDead && user.shieldTimeRemaining <= 0) {
         const d = Math.hypot(user.x - monster.x, user.y - monster.y);
         if (d < minDist) {
           minDist = d;
@@ -1649,10 +2534,10 @@ export class GameEngine {
         }
       }
 
-      // Check nearby bots
-      for (let b = 1; b < Math.min(300, this.players.length); b++) {
+      for (let b = 1; b < this.players.length; b++) {
         const bot = this.players[b];
-        if (bot.isDead || bot.shieldTimeRemaining > 0) continue;
+        if (bot.isDead || bot.isPermanentlyDead || bot.shieldTimeRemaining > 0) continue;
+        if (Math.abs(bot.x - monster.x) > minDist || Math.abs(bot.y - monster.y) > minDist) continue;
         const d = Math.hypot(bot.x - monster.x, bot.y - monster.y);
         if (d < minDist) {
           minDist = d;
@@ -1661,23 +2546,21 @@ export class GameEngine {
       }
 
       if (closestTarget) {
-        // Move towards target
         const angle = Math.atan2(closestTarget.y - monster.y, closestTarget.x - monster.x);
         monster.x += Math.cos(angle) * monster.speed * dt;
         monster.y += Math.sin(angle) * monster.speed * dt;
 
-        // Attack target if close enough
-        const attackDist = (monster.size / 2) + (closestTarget.size / 2) + 0.6;
+        // Both normal monsters and bosses can attack within a 3 PGrid radius
+        const attackDist = 3.0;
         if (minDist <= attackDist && monster.attackCooldown <= 0) {
           monster.attackCooldown = monster.isBoss ? 1.0 : 0.8;
           this.damagePlayer(closestTarget, monster.damage, monster);
+          this.addBloodParticles(closestTarget.x, closestTarget.y, monster.isBoss ? '#9333ea' : '#ef4444', 6);
 
-          // Boss special stomp effect
           if (monster.isBoss) {
             this.addBloodParticles(monster.x, monster.y, '#9333ea', 12);
-            // Stomp shockwave damages all nearby players
             for (const p of this.players) {
-              if (p.isDead || p.shieldTimeRemaining > 0) continue;
+              if (p.isDead || p.isPermanentlyDead || p.shieldTimeRemaining > 0) continue;
               const pd = Math.hypot(p.x - monster.x, p.y - monster.y);
               if (pd < 6 && p.id !== closestTarget.id) {
                 this.damagePlayer(p, 25, monster);
@@ -1686,7 +2569,6 @@ export class GameEngine {
           }
         }
       } else {
-        // Idle wander
         if (Math.random() < 0.01) {
           monster.vx = (Math.random() * 2 - 1) * 2;
           monster.vy = (Math.random() * 2 - 1) * 2;
@@ -1695,12 +2577,10 @@ export class GameEngine {
         monster.y += (monster.vy || 0) * dt;
       }
 
-      // MONSTERS CANNOT PASS THROUGH WALLS
       this.resolveWallCollisions(monster);
     }
   }
 
-  // Projectiles Update
   private updateProjectiles(dt: number) {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const proj = this.projectiles[i];
@@ -1709,7 +2589,6 @@ export class GameEngine {
       proj.y += proj.vy * dt;
       proj.rangeRemaining -= moveDist;
 
-      // Trail particles for soul slash
       if (proj.isSoulSlash && Math.random() < 0.4) {
         this.particles.push({
           x: proj.x,
@@ -1719,14 +2598,13 @@ export class GameEngine {
           life: 0,
           maxLife: 0.25,
           color: '#38bdf8',
-          size: 3
+          size: 3,
         });
       }
 
-      // Gravitational pull for Void Scepter Black Hole
       if (proj.isSpecialSkill && proj.radius >= 2.0) {
         for (const p of this.players) {
-          if (p.isDead || p.id === proj.sourceId || p.shieldTimeRemaining > 0) continue;
+          if (p.isDead || p.isPermanentlyDead || p.id === proj.sourceId || p.shieldTimeRemaining > 0) continue;
           const pd = Math.hypot(p.x - proj.x, p.y - proj.y);
           if (pd < 9 && pd > 0.4) {
             p.x += ((proj.x - p.x) / pd) * 5.0 * dt;
@@ -1743,7 +2621,6 @@ export class GameEngine {
         }
       }
 
-      // Check collision with walls (unless projectile pierces walls, e.g. Divine Bow special)
       if (!proj.piercesWalls) {
         const nearbyWalls = this.wallGrid.queryRadius(proj.x, proj.y, 6);
         let hitWall = false;
@@ -1766,12 +2643,11 @@ export class GameEngine {
         }
       }
 
-      // Check collision with monsters
       let hasHit = false;
       for (const m of this.monsters) {
         if (m.isDead) continue;
         const d = Math.hypot(m.x - proj.x, m.y - proj.y);
-        if (d < (m.size / 2) + proj.radius) {
+        if (d < m.size / 2 + proj.radius) {
           const sourcePlayer = this.players.find(p => p.id === proj.sourceId);
           this.damageMonster(m, proj.damage, sourcePlayer);
           hasHit = true;
@@ -1779,12 +2655,11 @@ export class GameEngine {
         }
       }
 
-      // Check collision with players
       if (!hasHit) {
         for (const p of this.players) {
-          if (p.isDead || p.id === proj.sourceId || p.shieldTimeRemaining > 0) continue;
+          if (p.isDead || p.isPermanentlyDead || p.id === proj.sourceId || p.shieldTimeRemaining > 0) continue;
           const d = Math.hypot(p.x - proj.x, p.y - proj.y);
-          if (d < (p.size / 2) + proj.radius) {
+          if (d < p.size / 2 + proj.radius) {
             const sourcePlayer = this.players.find(pl => pl.id === proj.sourceId);
             this.damagePlayer(p, proj.damage, sourcePlayer, proj.isSoulSlash);
             hasHit = true;
@@ -1793,8 +2668,19 @@ export class GameEngine {
         }
       }
 
-      // Check collision with crafted levers if this is a Soul Slash ("Hồn Trảm")
-      // User rule: "cần gạt tự tạo có thể phá bằng cách nó bị trúng 2 lần nhát chém Hồn Trảm"
+      if (!hasHit) {
+        const sourcePlayer = this.players.find(pl => pl.id === proj.sourceId);
+        for (const h of this.horses) {
+          if (h.isDead || h.id === sourcePlayer?.mountedHorseId) continue;
+          const d = Math.hypot(h.x - proj.x, h.y - proj.y);
+          if (d < h.size / 2 + proj.radius) {
+            this.damageHorse(h, proj.damage, sourcePlayer);
+            hasHit = true;
+            break;
+          }
+        }
+      }
+
       if (proj.isSoulSlash) {
         const nearbyLevers = this.leverGrid.queryRadius(proj.x, proj.y, proj.radius + 1.2);
         for (const l of nearbyLevers) {
@@ -1815,13 +2701,10 @@ export class GameEngine {
     }
   }
 
-  // Get Top 100 Leaderboard
   public getTop100Players(): Player[] {
-    // Sort copy by magicBalls descending
     return [...this.players].sort((a, b) => b.magicBalls - a.magicBalls).slice(0, 100);
   }
 
-  // Get user rank
   public getUserRank(): number {
     const userBalls = this.getUserPlayer().magicBalls;
     let higherCount = 0;
@@ -1831,5 +2714,82 @@ export class GameEngine {
       }
     }
     return higherCount + 1;
+  }
+
+  // --- SAVE / LOAD SERIALIZATION ---
+  public serializeState() {
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      isHardcoreMode: this.isHardcoreMode,
+      totalPlayersKilled: this.totalPlayersKilled,
+      totalBossesKilled: this.totalBossesKilled,
+      isWon: this.isWon,
+      monsterSpawnTimer: this.monsterSpawnTimer,
+      appleSpawnTimer: this.appleSpawnTimer,
+      horseSpawnTimer: this.horseSpawnTimer,
+      globalTimer: this.globalTimer,
+      distantBotIndex: this.distantBotIndex,
+      passwordGate: this.passwordGate,
+      craftingMachine: this.craftingMachine,
+      collectedPapers: Array.from(this.collectedPapers.entries()),
+      players: this.players,
+      levers: this.levers,
+      walls: this.walls,
+      monsters: this.monsters,
+      horses: this.horses,
+      groundItems: this.groundItems,
+      projectiles: this.projectiles,
+      eventLog: this.eventLog,
+    };
+  }
+
+  public loadState(data: any) {
+    if (!data || data.version !== 1 || !Array.isArray(data.players) || !Array.isArray(data.levers)) {
+      throw new Error('File lưu màn chơi không hợp lệ!');
+    }
+
+    this.isHardcoreMode = Boolean(data.isHardcoreMode);
+    this.totalPlayersKilled = Number(data.totalPlayersKilled || 0);
+    this.totalBossesKilled = Number(data.totalBossesKilled || 0);
+    this.isWon = Boolean(data.isWon);
+    this.monsterSpawnTimer = Number(data.monsterSpawnTimer || 0);
+    this.appleSpawnTimer = Number(data.appleSpawnTimer || 0);
+    this.horseSpawnTimer = Number(data.horseSpawnTimer || 0);
+    this.globalTimer = Number(data.globalTimer || 0);
+    this.distantBotIndex = Number(data.distantBotIndex || 1);
+    this.passwordGate = data.passwordGate;
+    this.craftingMachine = data.craftingMachine || {
+      id: 'crafting_machine_main',
+      x: Math.floor(80 + Math.random() * (MAP_SIZE - 160)),
+      y: Math.floor(80 + Math.random() * (MAP_SIZE - 160)),
+      size: 2.5,
+    };
+    this.collectedPapers = new Map(data.collectedPapers || []);
+
+    // Restore players safely with fallback defaults & weapon object re-linking
+    this.players = data.players.map((p: Player) => ({
+      ...p,
+      equippedWeapon: (p.equippedWeapon && WEAPONS[p.equippedWeapon.id]) || p.equippedWeapon || WEAPONS.fists,
+      saturation: p.saturation ?? 0,
+      maxSaturation: p.maxSaturation ?? 100,
+      inventory: p.inventory || { apples: 0, goldenApples: 0, goldIngots: 0, leather: 0, armors: [] },
+      equippedArmor: p.equippedArmor ?? null,
+    }));
+
+    this.levers = data.levers;
+    this.walls = data.walls || [];
+    this.monsters = data.monsters || [];
+    this.horses = data.horses || [];
+    this.groundItems = data.groundItems || [];
+    this.projectiles = data.projectiles || [];
+    this.particles = [];
+    this.floatingTexts = [];
+    this.eventLog = data.eventLog || [];
+
+    this.rebuildLeverGrid();
+    this.rebuildWallGrid();
+
+    this.addEventLog('📂 Đã tải lại màn chơi từ file .zip thành công!', 'system');
   }
 }

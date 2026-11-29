@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { GameEngine } from '../game/gameEngine';
-import { Lever, Player, Monster, Projectile, LeverType, PasswordGate } from '../types/game';
+import { Lever, Monster, Projectile, GroundItem, Horse, CraftingMachine } from '../types/game';
 import { MAP_SIZE } from '../game/worldGenerator';
+import { ARMOR_CONFIGS } from '../game/armors';
 
 interface GameCanvasProps {
   engine: GameEngine;
@@ -9,6 +10,7 @@ interface GameCanvasProps {
   onOpenShop: () => void;
   onOpenLeaderboard: () => void;
   onOpenInventory: () => void;
+  onOpenCrafting: () => void;
 }
 
 export const GameCanvas: React.FC<GameCanvasProps> = ({
@@ -17,10 +19,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   onOpenShop,
   onOpenLeaderboard,
   onOpenInventory,
+  onOpenCrafting,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hoveredLever, setHoveredLever] = useState<Lever | null>(null);
   const [nearbyLever, setNearbyLever] = useState<Lever | null>(null);
+  const [nearCrafter, setNearCrafter] = useState<boolean>(false);
+  const [nearbyHorse, setNearbyHorse] = useState<Horse | null>(null);
 
   // Input states
   const keysRef = useRef<{ up: boolean; down: boolean; left: boolean; right: boolean; shift: boolean }>({
@@ -101,6 +106,21 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (e.key === 'i' || e.key === 'I') {
         onOpenInventory();
       }
+      if (e.key === 'h' || e.key === 'H') {
+        engine.feedHorseGoldenApple(user);
+      }
+      if (e.key === 'j' || e.key === 'J') {
+        engine.feedHorseApple(user);
+      }
+      if (e.key === 'k' || e.key === 'K') {
+        engine.dismountHorse(user);
+      }
+      if (e.key === '1') {
+        engine.eatApple(user);
+      }
+      if (e.key === '2') {
+        engine.eatGoldenApple(user);
+      }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
@@ -117,7 +137,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [engine, onOpenGate, onOpenShop, onOpenLeaderboard, onOpenInventory]);
+  }, [engine, onOpenGate, onOpenShop, onOpenLeaderboard, onOpenInventory, onOpenCrafting]);
 
   // Main rendering & game loop
   useEffect(() => {
@@ -161,9 +181,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         aimAngle,
       });
 
-      // Check nearby levers for user
+      // Check nearby levers, crafting machine, and horses for user
       const userLevers = engine.leverGrid.queryRadius(user.x, user.y, 5.0).filter(l => !l.isDisposed);
       setNearbyLever(userLevers[0] || null);
+      const distCrafter = engine.craftingMachine
+        ? Math.hypot(user.x - engine.craftingMachine.x, user.y - engine.craftingMachine.y)
+        : 999;
+      setNearCrafter(distCrafter <= 7.5);
+      const closestHorse = engine.getMountedHorse(user) || engine.getNearestHorse(user.x, user.y, 5.5);
+      setNearbyHorse(closestHorse);
 
       // VIEWPORT CAMERA: Center on User Player
       const viewW = canvas.width;
@@ -195,22 +221,31 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // 3. DRAW WALLS
       drawWalls(ctx, engine, TILE_SIZE);
 
-      // 4. DRAW LEVERS
-      drawLevers(ctx, engine, camX, camY, viewW, viewH, TILE_SIZE, time);
+      // 4. DRAW SINGLE RANDOM CRAFTING MACHINE
+      if (engine.craftingMachine) {
+        drawCraftingMachine(ctx, engine.craftingMachine, TILE_SIZE, time);
+      }
 
-      // 6. DRAW MONSTERS & BOSS
+      // 5. DRAW LEVERS & GROUND ITEMS
+      drawLevers(ctx, engine, camX, camY, viewW, viewH, TILE_SIZE, time);
+      drawGroundItems(ctx, engine.groundItems, camX, camY, viewW, viewH, TILE_SIZE, time);
+
+      // 6. DRAW WILD HORSES
+      drawHorses(ctx, engine.horses, camX, camY, viewW, viewH, TILE_SIZE);
+
+      // 7. DRAW MONSTERS & BOSS
       drawMonsters(ctx, engine.monsters, TILE_SIZE, time);
 
-      // 7. DRAW PLAYERS & BOTS
+      // 8. DRAW PLAYERS & BOTS
       drawPlayers(ctx, engine, camX, camY, viewW, viewH, TILE_SIZE, time);
 
-      // 8. DRAW PROJECTILES
+      // 9. DRAW PROJECTILES
       drawProjectiles(ctx, engine.projectiles, TILE_SIZE);
 
-      // 9. DRAW PARTICLES
+      // 10. DRAW PARTICLES
       drawParticles(ctx, engine.particles, TILE_SIZE);
 
-      // 10. DRAW FLOATING TEXTS
+      // 11. DRAW FLOATING TEXTS
       drawFloatingTexts(ctx, engine.floatingTexts, TILE_SIZE);
 
       ctx.restore();
@@ -262,11 +297,35 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         worldX = (screenX + camX) / TILE_SIZE;
         worldY = (screenY + camY) / TILE_SIZE;
       }
+      if (
+        engine.craftingMachine &&
+        Math.hypot(worldX - engine.craftingMachine.x, worldY - engine.craftingMachine.y) <= 2.2 &&
+        Math.hypot(user.x - engine.craftingMachine.x, user.y - engine.craftingMachine.y) <= 7.5
+      ) {
+        onOpenCrafting();
+        return;
+      }
       const aimAngle = Math.atan2(worldY - user.y, worldX - user.x);
       engine.attackWithEquippedWeapon(user, aimAngle, worldX, worldY);
     } else if (e.button === 2) {
-      // Right Click: Pull Lever or Clean Copper Lever
+      // Right Click: Open nearby Crafting Machine if clicked, else Pull/Clean Lever
       e.preventDefault();
+      if (canvasRef.current && engine.craftingMachine) {
+        const rect = canvasRef.current.getBoundingClientRect();
+        const screenX = e.clientX - rect.left;
+        const screenY = e.clientY - rect.top;
+        const camX = user.x * TILE_SIZE - canvasRef.current.width / 2;
+        const camY = user.y * TILE_SIZE - canvasRef.current.height / 2;
+        const worldX = (screenX + camX) / TILE_SIZE;
+        const worldY = (screenY + camY) / TILE_SIZE;
+        if (
+          Math.hypot(worldX - engine.craftingMachine.x, worldY - engine.craftingMachine.y) <= 2.2 &&
+          Math.hypot(user.x - engine.craftingMachine.x, user.y - engine.craftingMachine.y) <= 7.5
+        ) {
+          onOpenCrafting();
+          return;
+        }
+      }
       handleRightClick(e.clientX, e.clientY);
     }
   };
@@ -324,26 +383,67 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         </div>
       )}
 
-      {/* Near Lever Interaction Prompt Button */}
-      {nearbyLever && !nearbyLever.isDisposed && (
-        <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-30">
+      {/* Near Lever / Crafting Machine / Horse Interaction Prompts */}
+      <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center justify-center gap-2 max-w-2xl">
+        {nearbyLever && !nearbyLever.isDisposed && (
           <button
             onClick={() => engine.interactWithLeverAt()}
-            className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold text-sm shadow-2xl transition-all border active:scale-95 cursor-pointer ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-xs shadow-2xl transition-all border active:scale-95 cursor-pointer ${
               nearbyLever.cooldownRemaining > 0
                 ? 'bg-slate-800/90 border-slate-700 text-slate-300'
-                : 'bg-gradient-to-r from-amber-600 via-yellow-600 to-amber-500 text-slate-950 font-black border-amber-400 shadow-amber-900/50 hover:scale-105 animate-pulse'
+                : 'bg-gradient-to-r from-amber-600 via-yellow-600 to-amber-500 text-slate-950 font-black border-amber-400 shadow-amber-900/50 hover:scale-105'
             }`}
           >
             <span>🕹️</span>
             <span>
               {nearbyLever.cooldownRemaining > 0
-                ? `Cần gạt đang hồi chiêu (${Math.ceil(nearbyLever.cooldownRemaining)}s)`
-                : `GẠT ${engine.getLeverTypeName(nearbyLever.type).toUpperCase()} (+${nearbyLever.ballsReward} MB) [Bấm F / Chuột Phải]`}
+                ? `Cần hồi (${Math.ceil(nearbyLever.cooldownRemaining)}s)`
+                : `GẠT ${engine.getLeverTypeName(nearbyLever.type).toUpperCase()} (+${nearbyLever.ballsReward} MB) [F / Chuột Phải]`}
             </span>
           </button>
-        </div>
-      )}
+        )}
+
+        {nearCrafter && (
+          <button
+            onClick={onOpenCrafting}
+            className="flex items-center gap-2 px-4 py-2 rounded-xl font-black text-xs shadow-2xl transition-all border border-cyan-400 bg-gradient-to-r from-cyan-600 to-blue-600 text-white hover:scale-105 active:scale-95 cursor-pointer"
+          >
+            <span>🔨</span>
+            <span>MỞ MÁY CHẾ TẠO</span>
+          </button>
+        )}
+
+        {nearbyHorse && !nearbyHorse.isDead && (
+          <div className="flex items-center gap-1.5">
+            {!nearbyHorse.riderId && engine.getUserPlayer().inventory.goldenApples > 0 && (
+              <button
+                onClick={() => engine.feedHorseGoldenApple(engine.getUserPlayer(), nearbyHorse)}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-bold text-xs border border-amber-400 bg-amber-600 hover:bg-amber-500 text-slate-950 shadow-xl cursor-pointer"
+              >
+                <span>🐎🍏</span>
+                <span>Cho Ngựa ăn Táo Vàng (Cưỡi) [H]</span>
+              </button>
+            )}
+            {nearbyHorse.hp < nearbyHorse.maxHp && engine.getUserPlayer().inventory.apples > 0 && (
+              <button
+                onClick={() => engine.feedHorseApple(engine.getUserPlayer(), nearbyHorse)}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-bold text-xs border border-emerald-400 bg-emerald-600 hover:bg-emerald-500 text-white shadow-xl cursor-pointer"
+              >
+                <span>🐎🍎</span>
+                <span>Hồi +20 HP Ngựa [J]</span>
+              </button>
+            )}
+            {engine.getUserPlayer().mountedHorseId === nearbyHorse.id && (
+              <button
+                onClick={() => engine.dismountHorse(engine.getUserPlayer())}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-bold text-xs border border-slate-500 bg-slate-800 hover:bg-slate-700 text-slate-200 shadow-xl cursor-pointer"
+              >
+                <span>Xuống Ngựa [K]</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Multi-Kill Streak Announcement Banner */}
       {engine.activeMultiKill && (
@@ -418,9 +518,17 @@ function drawWorldBackground(
 
 function drawMapBoundaries(ctx: CanvasRenderingContext2D, tileSize: number) {
   const mapPx = MAP_SIZE * tileSize;
-  
-  // Outer Death Field border glow
+
   ctx.save();
+  // Edge Danger Zone (5 PGrid wide border band: -8 armor durability/s)
+  const zonePx = 5 * tileSize;
+  ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+  ctx.fillRect(0, 0, mapPx, zonePx);
+  ctx.fillRect(0, mapPx - zonePx, mapPx, zonePx);
+  ctx.fillRect(0, zonePx, zonePx, mapPx - zonePx * 2);
+  ctx.fillRect(mapPx - zonePx, zonePx, zonePx, mapPx - zonePx * 2);
+
+  // Outer Death Field border glow
   ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
   ctx.lineWidth = 8;
   ctx.shadowColor = '#ef4444';
@@ -428,10 +536,113 @@ function drawMapBoundaries(ctx: CanvasRenderingContext2D, tileSize: number) {
   ctx.strokeRect(0, 0, mapPx, mapPx);
 
   // Inner warning stripe
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.4)';
+  ctx.strokeStyle = 'rgba(245, 158, 11, 0.45)';
   ctx.lineWidth = 2;
-  ctx.strokeRect(tileSize, tileSize, mapPx - tileSize * 2, mapPx - tileSize * 2);
+  ctx.strokeRect(zonePx, zonePx, mapPx - zonePx * 2, mapPx - zonePx * 2);
   ctx.restore();
+}
+
+function drawCraftingMachine(ctx: CanvasRenderingContext2D, machine: CraftingMachine, tileSize: number, time: number) {
+  const mx = machine.x * tileSize;
+  const my = machine.y * tileSize;
+  const sizePx = machine.size * tileSize;
+
+  ctx.save();
+  ctx.translate(mx, my);
+  ctx.shadowColor = '#22d3ee';
+  ctx.shadowBlur = 14 + Math.sin(time * 0.005) * 4;
+  ctx.fillStyle = '#1e293b';
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2.5;
+  ctx.fillRect(-sizePx / 2, -sizePx / 2, sizePx, sizePx);
+  ctx.strokeRect(-sizePx / 2, -sizePx / 2, sizePx, sizePx);
+  ctx.shadowBlur = 0;
+
+  ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('🔨', 0, 7);
+
+  ctx.fillStyle = '#67e8f9';
+  ctx.font = 'bold 10px monospace';
+  ctx.fillText('MÁY CHẾ TẠO', 0, -sizePx / 2 - 8);
+  ctx.restore();
+}
+
+function drawGroundItems(
+  ctx: CanvasRenderingContext2D,
+  items: GroundItem[],
+  camX: number,
+  camY: number,
+  viewW: number,
+  viewH: number,
+  tileSize: number,
+  time: number
+) {
+  for (const item of items) {
+    const ix = item.x * tileSize;
+    const iy = item.y * tileSize;
+    if (ix < camX - 40 || ix > camX + viewW + 40 || iy < camY - 40 || iy > camY + viewH + 40) {
+      continue;
+    }
+
+    ctx.save();
+    ctx.translate(ix, iy + Math.sin(time * 0.005 + item.x) * 2);
+    ctx.font = '16px sans-serif';
+    ctx.textAlign = 'center';
+
+    let icon = '🍎';
+    if (item.type === 'golden_apple') icon = '🍏';
+    else if (item.type === 'gold_ingot') icon = '🥇';
+    else if (item.type === 'leather') icon = '🧶';
+    else if (item.type === 'armor' && item.armor) icon = ARMOR_CONFIGS[item.armor.type].icon;
+    else if (item.type === 'paper') icon = '📜';
+
+    ctx.fillText(icon, 0, 5);
+    ctx.restore();
+  }
+}
+
+function drawHorses(
+  ctx: CanvasRenderingContext2D,
+  horses: Horse[],
+  camX: number,
+  camY: number,
+  viewW: number,
+  viewH: number,
+  tileSize: number
+) {
+  for (const h of horses) {
+    if (h.isDead || h.riderId) continue; // Mounted horses are drawn with their rider
+    const hx = h.x * tileSize;
+    const hy = h.y * tileSize;
+    if (hx < camX - 40 || hx > camX + viewW + 40 || hy < camY - 40 || hy > camY + viewH + 40) {
+      continue;
+    }
+
+    ctx.save();
+    ctx.translate(hx, hy);
+
+    ctx.fillStyle = 'rgba(146, 64, 14, 0.35)';
+    ctx.beginPath();
+    ctx.arc(0, 0, (h.size * tileSize) / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.font = '18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🐎', 0, 6);
+
+    // Mini HP bar
+    const barW = tileSize * 1.1;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-barW / 2, -20, barW, 3);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(-barW / 2, -20, barW * Math.max(0, h.hp / h.maxHp), 3);
+
+    ctx.restore();
+  }
 }
 
 function drawWalls(ctx: CanvasRenderingContext2D, engine: GameEngine, tileSize: number) {
@@ -668,6 +879,13 @@ function drawMonsters(ctx: CanvasRenderingContext2D, monsters: Monster[], tileSi
   }
 }
 
+function getHpBarColor(hp: number, maxHp: number): string {
+  const pct = (hp / maxHp) * 100;
+  if (pct > 50) return '#22c55e';
+  if (pct > 25) return '#eab308';
+  return '#ef4444';
+}
+
 function drawPlayers(
   ctx: CanvasRenderingContext2D,
   engine: GameEngine,
@@ -689,7 +907,6 @@ function drawPlayers(
     const bx = bot.x * tileSize;
     const by = bot.y * tileSize;
 
-    // Viewport cull check
     if (bx < camX - 40 || bx > camX + viewW + 40 || by < camY - 40 || by > camY + viewH + 40) {
       continue;
     }
@@ -697,16 +914,31 @@ function drawPlayers(
     ctx.save();
     ctx.translate(bx, by);
 
-    // Shield Aura if active
+    // Mounted Horse indicator beneath bot
+    const botHorse = engine.getMountedHorse(bot);
+    if (botHorse) {
+      ctx.font = '18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🐎', 0, 14);
+    }
+
+    // Armor Ring
+    if (bot.equippedArmor) {
+      ctx.strokeStyle = ARMOR_CONFIGS[bot.equippedArmor.type].color;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     if (bot.shieldTimeRemaining > 0) {
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(0, 0, radius + 4, 0, Math.PI * 2);
+      ctx.arc(0, 0, radius + 5, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Bot Body (1x1 PGrid)
     ctx.fillStyle = bot.color;
     ctx.beginPath();
     ctx.arc(0, 0, radius - 1, 0, Math.PI * 2);
@@ -715,27 +947,23 @@ function drawPlayers(
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Bot Tag & HP
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '9px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(`#${bot.idNumber}`, 0, -radius - 8);
+    ctx.fillText(`#${bot.idNumber}${bot.antiRegenDebuff ? ' 🚫' : ''}`, 0, -radius - 8);
 
-    // Bot mini HP bar
     const barW = tileSize * 0.9;
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(-barW / 2, -radius - 6, barW, 3);
-    ctx.fillStyle = '#22c55e';
+    ctx.fillStyle = getHpBarColor(bot.hp, bot.maxHp);
     ctx.fillRect(-barW / 2, -radius - 6, barW * (bot.hp / bot.maxHp), 3);
 
-    // Bot Magic Balls Badge
     if (bot.magicBalls > 0) {
       ctx.fillStyle = '#f59e0b';
       ctx.font = 'bold 8px monospace';
-      ctx.fillText(`${bot.magicBalls} MB`, 0, radius + 9);
+      ctx.fillText(`${bot.magicBalls} MB`, 0, radius + (botHorse ? 20 : 9));
     }
 
-    // Desperation Frenzy Aura (<= 30s to change score: cuồng sát tiêu diệt mọi người chơi)
     if (bot.timeSinceScoreChange && bot.timeSinceScoreChange >= 90) {
       const remainingSeconds = Math.ceil(120 - bot.timeSinceScoreChange);
       ctx.strokeStyle = '#ef4444';
@@ -748,7 +976,7 @@ function drawPlayers(
 
       ctx.fillStyle = '#ef4444';
       ctx.font = 'bold 8px monospace';
-      ctx.fillText(`⚔️ CUỒNG SÁT (${remainingSeconds}s)`, 0, -radius - 12);
+      ctx.fillText(`⚔️ CUỒNG SÁT (${remainingSeconds}s)`, 0, -radius - 16);
     }
 
     ctx.restore();
@@ -756,7 +984,6 @@ function drawPlayers(
 
   // Draw User Player
   if (user.isPermanentlyDead) {
-    // Ethereal spectator ghost orb in Shadowing Mode
     const ux = user.x * tileSize;
     const uy = user.y * tileSize;
 
@@ -788,7 +1015,21 @@ function drawPlayers(
     ctx.save();
     ctx.translate(ux, uy);
 
-    // User Invulnerability Shield
+    const userHorse = engine.getMountedHorse(user);
+    if (userHorse) {
+      ctx.font = '20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🐎', 0, 17);
+    }
+
+    if (user.equippedArmor) {
+      ctx.strokeStyle = ARMOR_CONFIGS[user.equippedArmor.type].color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     if (user.shieldTimeRemaining > 0) {
       const shieldPulse = Math.sin(time * 0.01) * 3;
       ctx.strokeStyle = '#38bdf8';
@@ -800,25 +1041,22 @@ function drawPlayers(
       ctx.stroke();
       ctx.shadowBlur = 0;
 
-      // Shield countdown tag
       ctx.fillStyle = '#38bdf8';
       ctx.font = 'bold 9px monospace';
       ctx.textAlign = 'center';
       ctx.fillText(`KHIÊN ${user.shieldTimeRemaining.toFixed(1)}s`, 0, -radius - 17);
     }
 
-    // Hồn Hồi protective aura indicator
     if (user.hasSoulHeal) {
       ctx.strokeStyle = '#22c55e';
       ctx.lineWidth = 1.5;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
-      ctx.arc(0, 0, radius + 3, 0, Math.PI * 2);
+      ctx.arc(0, 0, radius + 5, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
     }
 
-    // Hero Body
     ctx.fillStyle = '#38bdf8';
     ctx.shadowColor = '#38bdf8';
     ctx.shadowBlur = 10;
@@ -831,28 +1069,26 @@ function drawPlayers(
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Weapon indicator in hand
     ctx.fillStyle = user.equippedWeapon.color;
     ctx.beginPath();
     ctx.arc(radius * 0.8, -radius * 0.3, 4, 0, Math.PI * 2);
     ctx.fill();
 
-    // Name & HP Bar
     ctx.fillStyle = '#38bdf8';
     ctx.font = 'bold 10px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('BẠN (USER)', 0, -radius - 8);
+    ctx.fillText(`BẠN (USER)${user.antiRegenDebuff ? ' 🚫' : ''}`, 0, -radius - 8);
 
     const barW = tileSize * 1.2;
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(-barW / 2, -radius - 6, barW, 4);
-    ctx.fillStyle = '#22c55e';
+    ctx.fillStyle = getHpBarColor(user.hp, user.maxHp);
     ctx.fillRect(-barW / 2, -radius - 6, barW * (user.hp / user.maxHp), 4);
 
     if (user.hasSoulHeal) {
       ctx.fillStyle = '#22c55e';
       ctx.font = 'bold 8px monospace';
-      ctx.fillText('✨ HỒN HỒI (BẢO HỘ)', 0, radius + 11);
+      ctx.fillText('✨ HỒN HỒI', 0, radius + (userHorse ? 22 : 11));
     }
 
     ctx.restore();

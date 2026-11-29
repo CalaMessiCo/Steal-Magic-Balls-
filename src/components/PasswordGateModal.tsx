@@ -220,7 +220,7 @@ export const PasswordGateModal: React.FC<PasswordGateModalProps> = ({ engine, on
 
         {/* How to get papers guide */}
         <div className="text-[11px] text-slate-400 leading-relaxed bg-slate-950/30 p-3 rounded-xl border border-slate-800/60">
-          💡 <strong>Cách lấy tờ giấy mật khẩu:</strong> Dùng <strong>2500 Magic Balls (phím C)</strong> để tạo Cần Gạt Tự Tạo, sau đó dùng <strong>Hồn Trảm (phím Q - 500 MB)</strong> chém 2 lần để đập vỡ nó. Khi đập vỡ nhận lại 500 MB và có <strong>5% cơ hội</strong> rơi ra một tờ giấy mật khẩu cổ xưa!
+          💡 <strong>Cách lấy tờ giấy mật khẩu:</strong> Dùng <strong>2500 Magic Balls (phím C)</strong> để tạo Cần Gạt Tự Tạo, sau đó dùng <strong>Hồn Trảm (phím Q - 500 MB)</strong> chém 2 lần để đập vỡ nó. Khi đập vỡ nhận lại 500 MB và có <strong>50% cơ hội</strong> rơi ra tờ giấy mật khẩu, hoặc hạ gục <strong>BOSS</strong> (cơ hội <strong>5%</strong>)!
         </div>
 
         {/* Action Button */}
