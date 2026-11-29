@@ -281,7 +281,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             <div className="p-2 rounded-lg bg-slate-900/50 space-y-1">
               <strong className="text-cyan-300">🛡️ Giáp, Độ Bền & Chế Tạo:</strong>
               <ul className="list-disc list-inside space-y-0.5 text-slate-400">
-                <li>Máy Chế Tạo (1 cái duy nhất nằm ngẫu nhiên trên bản đồ, phải tự tìm): Táo+Vàng→Táo Vàng; 2 Da→Giáp Da; 2 Giáp Xích→Giáp Sắt.</li>
+                <li>Máy Chế Tạo (1 cái duy nhất nằm ngẫu nhiên trên bản đồ, xem radar góc dưới để tìm): Táo+Vàng→Táo Vàng; 2 Da→Giáp Da; 2 Giáp Xích→Giáp Sắt.</li>
                 <li>Giáp Da (50 bền): -1.25x ST | Giáp Xích (100 bền, 4% Cần Sắt): -1.5x ST.</li>
                 <li>Giáp Sắt (250 bền, 2% Cần Sắt): -2x ST | Giáp Kim Cương (1000 bền, 3% Cần KC): -3x ST.</li>
                 <li>Giáp Vàng (50 bền, 2% Cần Vàng): -4x ST | Giáp Cổ Đại (2000 bền, 1.5% Cần Tối Thượng): -5x ST + Gai 10 ST nếu địch không có giáp.</li>

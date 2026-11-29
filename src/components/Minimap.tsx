@@ -48,6 +48,20 @@ export const Minimap: React.FC<MinimapProps> = ({ engine }) => {
         ctx.fillRect(h.x * scale - 1, h.y * scale - 1, 2, 2);
       }
 
+      // Single Crafting Machine (distinct emerald square on radar)
+      if (engine.craftingMachine) {
+        ctx.fillStyle = '#34d399';
+        ctx.shadowColor = '#34d399';
+        ctx.shadowBlur = 5;
+        ctx.fillRect(
+          engine.craftingMachine.x * scale - 2.5,
+          engine.craftingMachine.y * scale - 2.5,
+          5,
+          5
+        );
+        ctx.shadowBlur = 0;
+      }
+
       // Bosses
       for (const m of engine.monsters) {
         if (m.isDead) continue;
@@ -96,6 +110,9 @@ export const Minimap: React.FC<MinimapProps> = ({ engine }) => {
         </span>
         <span className="flex items-center gap-1">
           <span className="h-1.5 w-1.5 rounded-full bg-amber-400" /> Boss
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="h-1.5 w-1.5 bg-emerald-400" /> Chế tạo
         </span>
         <span className="flex items-center gap-1">
           <span className="h-1.5 w-1.5 rounded-full bg-amber-600" /> Ngựa
