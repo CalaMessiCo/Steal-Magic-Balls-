@@ -75,6 +75,17 @@ export class GameEngine {
     this.initGame();
   }
 
+  public enableHardcoreMode(): void {
+    if (this.isHardcoreMode) return;
+    this.isHardcoreMode = true;
+    const user = this.getUserPlayer();
+    this.addFloatingText(user.x, user.y, '💀 ĐÃ BẬT SIÊU KHÓ!', '#f43f5e');
+    this.addEventLog(
+      '💀 Đã BẬT Chế Độ Siêu Khó (Khóa vĩnh viễn): Chết 1 phát sẽ vào thẳng Shadowing Mode!',
+      'system'
+    );
+  }
+
   public initGame() {
     const world = generateWorld();
     this.players = world.players;

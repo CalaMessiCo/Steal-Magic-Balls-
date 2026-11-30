@@ -20,6 +20,8 @@ import {
   Download,
   Upload,
   Shield,
+  AlertTriangle,
+  Lock,
 } from 'lucide-react';
 
 interface HUDProps {
@@ -42,6 +44,7 @@ export const HUD: React.FC<HUDProps> = ({
   onToggleMute,
 }) => {
   const [, setTick] = useState(0);
+  const [showHardcoreConfirm, setShowHardcoreConfirm] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -73,14 +76,14 @@ export const HUD: React.FC<HUDProps> = ({
   const canAffordShield = user.magicBalls >= 650 && !user.isDead && !user.isPermanentlyDead;
   const canAffordCraftLever = user.magicBalls >= 2500 && !user.isDead && !user.isPermanentlyDead;
 
-  const handleToggleHardcore = () => {
-    engine.isHardcoreMode = !engine.isHardcoreMode;
-    engine.addEventLog(
-      engine.isHardcoreMode
-        ? '💀 Đã BẬT Chế Độ Siêu Khó: Chết 1 phát sẽ vào thẳng Shadowing Mode!'
-        : '🛡️ Đã TẮT Chế Độ Siêu Khó: Có thể hồi sinh sau 2 giây.',
-      'system'
-    );
+  const handleOpenHardcoreConfirm = () => {
+    if (engine.isHardcoreMode) return; // Once enabled, cannot be turned off
+    setShowHardcoreConfirm(true);
+  };
+
+  const handleConfirmHardcore = () => {
+    engine.enableHardcoreMode();
+    setShowHardcoreConfirm(false);
   };
 
   const handleSaveZip = async () => {
@@ -342,16 +345,22 @@ export const HUD: React.FC<HUDProps> = ({
             </button>
 
             <button
-              onClick={handleToggleHardcore}
-              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+              onClick={handleOpenHardcoreConfirm}
+              disabled={engine.isHardcoreMode}
+              className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all ${
                 engine.isHardcoreMode
-                  ? 'bg-rose-600/80 border-rose-400 text-white shadow-md shadow-rose-900/40'
-                  : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700'
+                  ? 'bg-rose-600/85 border-rose-400 text-white shadow-md shadow-rose-900/40 cursor-not-allowed'
+                  : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-700 cursor-pointer'
               }`}
-              title="Chế độ Siêu Khó: Chết 1 phát vào Shadowing Mode"
+              title={
+                engine.isHardcoreMode
+                  ? 'Chế độ Siêu Khó đã bật và bị khóa vĩnh viễn cho màn chơi này'
+                  : 'Bật Chế độ Siêu Khó: Chết 1 phát vào Shadowing Mode (Không thể tắt)'
+              }
             >
               {engine.isHardcoreMode ? <Skull className="h-3.5 w-3.5" /> : <Shield className="h-3.5 w-3.5" />}
               <span>{engine.isHardcoreMode ? 'Siêu Khó: BẬT' : 'Siêu Khó: TẮT'}</span>
+              {engine.isHardcoreMode && <Lock className="h-3 w-3 text-rose-200" />}
             </button>
 
             <button
@@ -587,6 +596,53 @@ export const HUD: React.FC<HUDProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Hardcore Mode Confirmation Modal */}
+      {showHardcoreConfirm && !engine.isHardcoreMode && (
+        <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+          <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-rose-500/60 shadow-2xl p-6 flex flex-col gap-4 text-slate-100">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-rose-500/20 border border-rose-500/50 text-rose-400">
+                <AlertTriangle className="h-6 w-6" />
+              </div>
+              <div>
+                <h3 className="text-lg font-black text-rose-300">
+                  XÁC NHẬN BẬT CHẾ ĐỘ SIÊU KHÓ
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Thử thách sinh tồn khắc nghiệt nhất
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-rose-950/40 border border-rose-500/30 p-3.5 text-xs text-slate-200 space-y-2 leading-relaxed">
+              <p>
+                • Nếu bạn bị hạ gục dù chỉ <strong className="text-rose-300">1 lần</strong>, bạn sẽ lập tức bị loại vĩnh viễn và chuyển sang <strong className="text-purple-300">Shadowing Mode</strong> (không thể hồi sinh, kể cả khi đủ 750 Magic Balls).
+              </p>
+              <p className="font-bold text-amber-300 flex items-center gap-1.5">
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>Một khi đã bật, bạn KHÔNG THỂ TẮT lại chế độ này trong suốt màn chơi!</span>
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                onClick={() => setShowHardcoreConfirm(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-300 transition-all cursor-pointer"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                onClick={handleConfirmHardcore}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-xs font-black text-white shadow-lg shadow-rose-950/60 transition-all cursor-pointer"
+              >
+                <Skull className="h-3.5 w-3.5" />
+                <span>Xác nhận bật Siêu Khó</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
