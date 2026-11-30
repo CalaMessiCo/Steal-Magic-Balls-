@@ -76,21 +76,20 @@ export default function App() {
         onOpenCrafting={() => setShowCraftingModal(true)}
       />
 
-      {/* Main Game HUD & Radar Minimap (Toggleable with [M]) */}
-      {showPanels ? (
-        <>
-          <HUD
-            engine={engine}
-            onOpenGate={() => setShowGateModal(true)}
-            onOpenShop={() => setShowShopModal(true)}
-            onOpenLeaderboard={() => setShowLeaderboardModal(true)}
-            onOpenInventory={() => setShowInventoryModal(true)}
-            isMuted={isMuted}
-            onToggleMute={handleToggleMute}
-          />
+      {/* Main Game HUD & Radar Minimap (Toggleable with [M]; Hồn Trảm / Hồn Hồi / Khiên Thần buttons remain visible) */}
+      <HUD
+        engine={engine}
+        onOpenGate={() => setShowGateModal(true)}
+        onOpenShop={() => setShowShopModal(true)}
+        onOpenLeaderboard={() => setShowLeaderboardModal(true)}
+        onOpenInventory={() => setShowInventoryModal(true)}
+        isMuted={isMuted}
+        onToggleMute={handleToggleMute}
+        isMinimal={!showPanels}
+      />
 
-          <Minimap engine={engine} />
-        </>
+      {showPanels ? (
+        <Minimap engine={engine} />
       ) : (
         <button
           onClick={() => setShowPanels(true)}

@@ -293,7 +293,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               <strong className="text-purple-300">⚔️ Hồi Phục, Hồn Trảm & Chế Độ:</strong>
               <ul className="list-disc list-inside space-y-0.5 text-slate-400">
                 <li><strong>Hồi phục tự nhiên:</strong> Máu xanh (&gt;50%): 1 HP/15s • Máu vàng (26–50%): 1 HP/10s • Máu đỏ (≤25%): 1 HP/5s.</li>
-                <li><strong>Hồn Trảm (Q - 500 MB):</strong> 120 ST + gây hiệu ứng <em>Cấm hồi phục tự nhiên</em>. Dùng <strong>Hồn Hồi [E]</strong> để hóa giải (nếu chỉ giải hiệu ứng thì Hồn Hồi không bị mất).</li>
+                <li><strong>Hồn Trảm (500 MB):</strong> 120 ST + gây hiệu ứng <em>Cấm hồi phục tự nhiên</em>. Dùng nút <strong>Hồn Hồi</strong> để hóa giải (nếu chỉ giải hiệu ứng thì Hồn Hồi không bị mất).</li>
                 <li><strong>Giấy Mật Khẩu:</strong> 50% từ Cần Tự Tạo, 5% khi diệt BOSS.</li>
                 <li><strong>Chế độ Siêu Khó & Lưu .zip:</strong> Chết 1 phát vào thẳng Shadowing Mode. Hỗ trợ tải xuống/tải lên file .zip để lưu & chơi tiếp.</li>
               </ul>

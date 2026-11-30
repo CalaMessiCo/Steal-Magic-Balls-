@@ -81,15 +81,6 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (e.key === 'x' || e.key === 'X') {
         engine.castWeaponSpecialSkill(user, aimAngle, mouseRef.current.worldX, mouseRef.current.worldY);
       }
-      if (e.key === 'q' || e.key === 'Q') {
-        engine.castSoulSlash(user, aimAngle);
-      }
-      if (e.key === 'e' || e.key === 'E') {
-        engine.castSoulHeal(user);
-      }
-      if (e.key === 'r' || e.key === 'R') {
-        engine.castShield(user);
-      }
       if (e.key === 'c' || e.key === 'C') {
         engine.craftLever(user);
       }

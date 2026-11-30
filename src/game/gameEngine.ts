@@ -63,6 +63,7 @@ export class GameEngine {
   private horseSpawnTimer: number = 0;
   private globalTimer: number = 0;
   private distantBotIndex: number = 1;
+  private lastUserAimAngle: number = 0;
 
   // Kill feed / event log
   public eventLog: { text: string; time: number; type: 'kill' | 'boss' | 'lever' | 'paper' | 'system' }[] = [];
@@ -686,11 +687,51 @@ export class GameEngine {
   }
 
   // 2. Cast "Hồn Trảm" (Soul Slash) - Costs 500 Magic Balls
-  public castSoulSlash(source: Player, targetAngle: number): boolean {
+  public castSoulSlash(source: Player, targetAngle?: number): boolean {
     if (source.isDead || source.isPermanentlyDead) return false;
     if (source.magicBalls < 500) {
       if (source.isUser) this.addFloatingText(source.x, source.y, 'Cần 500 Magic Balls!', '#ef4444');
       return false;
+    }
+
+    let resolvedAngle = targetAngle;
+    if (resolvedAngle === undefined) {
+      let minDist = 20;
+      let targetX: number | null = null;
+      let targetY: number | null = null;
+
+      for (const l of this.leverGrid.queryRadius(source.x, source.y, 18)) {
+        if (!l.isCrafted || l.isDisposed) continue;
+        const d = Math.hypot(l.x - source.x, l.y - source.y);
+        if (d < minDist) {
+          minDist = d;
+          targetX = l.x;
+          targetY = l.y;
+        }
+      }
+      for (const m of this.monsters) {
+        if (m.isDead) continue;
+        const d = Math.hypot(m.x - source.x, m.y - source.y);
+        if (d < minDist) {
+          minDist = d;
+          targetX = m.x;
+          targetY = m.y;
+        }
+      }
+      for (const p of this.players) {
+        if (p.isDead || p.isPermanentlyDead || p.id === source.id || p.shieldTimeRemaining > 0) continue;
+        const d = Math.hypot(p.x - source.x, p.y - source.y);
+        if (d < minDist) {
+          minDist = d;
+          targetX = p.x;
+          targetY = p.y;
+        }
+      }
+
+      resolvedAngle =
+        targetX !== null && targetY !== null
+          ? Math.atan2(targetY - source.y, targetX - source.x)
+          : this.lastUserAimAngle;
     }
 
     source.magicBalls -= 500;
@@ -701,8 +742,8 @@ export class GameEngine {
       id: Math.random().toString(),
       x: source.x,
       y: source.y,
-      vx: Math.cos(targetAngle) * speed,
-      vy: Math.sin(targetAngle) * speed,
+      vx: Math.cos(resolvedAngle) * speed,
+      vy: Math.sin(resolvedAngle) * speed,
       damage: 120,
       rangeRemaining: 15,
       sourceId: source.id,
@@ -1815,6 +1856,7 @@ export class GameEngine {
   // MAIN UPDATE LOOP (dt in seconds)
   public update(dt: number, input: { up: boolean; down: boolean; left: boolean; right: boolean; shift?: boolean; aimAngle: number }) {
     this.globalTimer += dt;
+    this.lastUserAimAngle = input.aimAngle;
 
     if (this.activeMultiKill && performance.now() / 1000 - this.activeMultiKill.timestamp > 2.5) {
       this.activeMultiKill = null;

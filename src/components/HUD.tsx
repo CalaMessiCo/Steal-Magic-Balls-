@@ -32,6 +32,7 @@ interface HUDProps {
   onOpenInventory: () => void;
   isMuted: boolean;
   onToggleMute: () => void;
+  isMinimal?: boolean;
 }
 
 export const HUD: React.FC<HUDProps> = ({
@@ -42,6 +43,7 @@ export const HUD: React.FC<HUDProps> = ({
   onOpenInventory,
   isMuted,
   onToggleMute,
+  isMinimal = false,
 }) => {
   const [, setTick] = useState(0);
   const [showHardcoreConfirm, setShowHardcoreConfirm] = useState(false);
@@ -112,10 +114,15 @@ export const HUD: React.FC<HUDProps> = ({
   };
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-4 overflow-hidden select-none">
+    <div
+      className={`pointer-events-none absolute inset-0 z-10 flex flex-col p-4 overflow-hidden select-none ${
+        isMinimal ? 'justify-end' : 'justify-between'
+      }`}
+    >
       {/* TOP BAR */}
-      <div className="flex items-start justify-between gap-4">
-        {/* User Stats Card */}
+      {!isMinimal && (
+        <div className="flex items-start justify-between gap-4">
+          {/* User Stats Card */}
         <div className="pointer-events-auto flex flex-col gap-2 rounded-2xl bg-slate-900/85 p-3.5 backdrop-blur-md border border-slate-700/60 shadow-2xl min-w-[295px] max-w-[330px]">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -277,7 +284,7 @@ export const HUD: React.FC<HUDProps> = ({
                 onClick={() => engine.castSoulHeal(user)}
                 className="underline font-bold text-emerald-300 cursor-pointer"
               >
-                Giải [E]
+                Hóa giải
               </button>
             </div>
           )}
@@ -436,47 +443,52 @@ export const HUD: React.FC<HUDProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* MIDDLE LEFT: Event / Battle Log */}
-      <div className="flex flex-col gap-1 max-w-sm pointer-events-none mt-2">
-        {engine.eventLog.slice(0, 5).map((log, index) => (
-          <div
-            key={index}
-            className={`text-xs px-2.5 py-1 rounded-lg backdrop-blur-md shadow-md border ${
-              log.type === 'kill'
-                ? 'bg-rose-950/70 border-rose-800/50 text-rose-200'
-                : log.type === 'boss'
-                ? 'bg-purple-950/80 border-purple-700/60 text-amber-300 font-bold animate-pulse'
-                : log.type === 'paper'
-                ? 'bg-amber-950/70 border-amber-600/50 text-yellow-300 font-semibold'
-                : log.type === 'lever'
-                ? 'bg-slate-900/70 border-slate-700/50 text-slate-300'
-                : 'bg-slate-900/60 border-slate-800/40 text-slate-400'
-            }`}
-          >
-            {log.text}
-          </div>
-        ))}
-      </div>
+      {!isMinimal && (
+        <div className="flex flex-col gap-1 max-w-sm pointer-events-none mt-2">
+          {engine.eventLog.slice(0, 5).map((log, index) => (
+            <div
+              key={index}
+              className={`text-xs px-2.5 py-1 rounded-lg backdrop-blur-md shadow-md border ${
+                log.type === 'kill'
+                  ? 'bg-rose-950/70 border-rose-800/50 text-rose-200'
+                  : log.type === 'boss'
+                  ? 'bg-purple-950/80 border-purple-700/60 text-amber-300 font-bold animate-pulse'
+                  : log.type === 'paper'
+                  ? 'bg-amber-950/70 border-amber-600/50 text-yellow-300 font-semibold'
+                  : log.type === 'lever'
+                  ? 'bg-slate-900/70 border-slate-700/50 text-slate-300'
+                  : 'bg-slate-900/60 border-slate-800/40 text-slate-400'
+              }`}
+            >
+              {log.text}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* BOTTOM CENTER: Action Spells Hotbar */}
       <div className="flex flex-col items-center gap-2">
-        <div className="rounded-full bg-slate-900/80 px-4 py-1 backdrop-blur-md border border-slate-700/50 text-[11px] text-slate-300 flex items-center gap-3">
-          <span>🎮 <strong className="text-slate-100">WASD</strong> Di chuyển</span>
-          <span>•</span>
-          <span className={user.isSprinting ? 'text-amber-400 font-bold animate-pulse' : ''}>
-            ⚡ <strong className="text-amber-300">Shift</strong> Bứt tốc ({user.saturation >= 1 ? '-1 Bão hòa/5s' : '-5 MB/5s'})
-          </span>
-          <span>•</span>
-          <span>🖱️ <strong className="text-slate-100">Chuột Trái</strong> Tấn công</span>
-          <span>•</span>
-          <span>🕹️ <strong className="text-amber-300">Chuột Phải / F</strong> Gạt cần</span>
-          <span>•</span>
-          <span>👁️ <strong className="text-cyan-300">M</strong> Ẩn/Hiện bảng</span>
-        </div>
+        {!isMinimal && (
+          <div className="rounded-full bg-slate-900/80 px-4 py-1 backdrop-blur-md border border-slate-700/50 text-[11px] text-slate-300 flex items-center gap-3">
+            <span>🎮 <strong className="text-slate-100">WASD</strong> Di chuyển</span>
+            <span>•</span>
+            <span className={user.isSprinting ? 'text-amber-400 font-bold animate-pulse' : ''}>
+              ⚡ <strong className="text-amber-300">Shift</strong> Bứt tốc ({user.saturation >= 1 ? '-1 Bão hòa/5s' : '-5 MB/5s'})
+            </span>
+            <span>•</span>
+            <span>🖱️ <strong className="text-slate-100">Chuột Trái</strong> Tấn công</span>
+            <span>•</span>
+            <span>🕹️ <strong className="text-amber-300">Chuột Phải / F</strong> Gạt cần</span>
+            <span>•</span>
+            <span>👁️ <strong className="text-cyan-300">M</strong> Ẩn/Hiện bảng</span>
+          </div>
+        )}
 
         <div className="pointer-events-auto flex items-center gap-3 rounded-3xl bg-slate-900/90 p-2.5 backdrop-blur-lg border border-slate-700/70 shadow-2xl">
-          {user.equippedWeapon.isRanged && user.equippedWeapon.specialSkillName && (
+          {!isMinimal && user.equippedWeapon.isRanged && user.equippedWeapon.specialSkillName && (
             <button
               onClick={() => engine.castWeaponSpecialSkill(user, 0)}
               disabled={Boolean(user.weaponSkillCooldown && user.weaponSkillCooldown > 0)}
@@ -504,7 +516,7 @@ export const HUD: React.FC<HUDProps> = ({
           )}
 
           <button
-            onClick={() => engine.castSoulSlash(user, 0)}
+            onClick={() => engine.castSoulSlash(user)}
             disabled={!canAffordSoulSlash}
             className={`group relative flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border transition-all ${
               canAffordSoulSlash
@@ -512,12 +524,12 @@ export const HUD: React.FC<HUDProps> = ({
                 : 'bg-slate-800/60 border-slate-700/40 text-slate-500 cursor-not-allowed'
             }`}
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 font-bold text-sm">
-              Q
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-950/80 border border-cyan-500/40 text-cyan-300">
+              <Zap className="h-4 w-4" />
             </div>
             <div className="flex flex-col text-left">
-              <span className="text-xs font-black tracking-wide text-cyan-100 flex items-center gap-1">
-                <Zap className="h-3 w-3 text-cyan-300" /> Hồn Trảm
+              <span className="text-xs font-black tracking-wide text-cyan-100">
+                Hồn Trảm
               </span>
               <span className="text-[10px] font-mono text-cyan-200/80">500 MB • 120 ST + Cấm hồi</span>
             </div>
@@ -536,12 +548,12 @@ export const HUD: React.FC<HUDProps> = ({
                 : 'bg-slate-800/60 border-slate-700/40 text-slate-500 cursor-not-allowed'
             }`}
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border bg-emerald-950/80 border-emerald-500/40 text-emerald-300 font-bold text-sm">
-              E
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border bg-emerald-950/80 border-emerald-500/40 text-emerald-300">
+              <Heart className="h-4 w-4" />
             </div>
             <div className="flex flex-col text-left">
-              <span className="text-xs font-black tracking-wide text-emerald-100 flex items-center gap-1">
-                <Heart className="h-3 w-3 text-emerald-300" /> Hồn Hồi {user.hasSoulHeal && '✓'}
+              <span className="text-xs font-black tracking-wide text-emerald-100">
+                Hồn Hồi {user.hasSoulHeal && '✓'}
               </span>
               <span className="text-[10px] font-mono text-emerald-200/80">
                 {user.antiRegenDebuff
@@ -564,36 +576,38 @@ export const HUD: React.FC<HUDProps> = ({
                 : 'bg-slate-800/60 border-slate-700/40 text-slate-500 cursor-not-allowed'
             }`}
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-950/80 border border-amber-500/40 text-amber-300 font-bold text-sm">
-              R
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-950/80 border border-amber-500/40 text-amber-300">
+              <ShieldAlert className="h-4 w-4" />
             </div>
             <div className="flex flex-col text-left">
-              <span className="text-xs font-black tracking-wide text-amber-100 flex items-center gap-1">
-                <ShieldAlert className="h-3 w-3 text-amber-300" /> Khiên Thần
+              <span className="text-xs font-black tracking-wide text-amber-100">
+                Khiên Thần
               </span>
               <span className="text-[10px] font-mono text-amber-200/80">650 MB • Bất tử 5s</span>
             </div>
           </button>
 
-          <button
-            onClick={() => engine.craftLever(user)}
-            disabled={!canAffordCraftLever}
-            className={`group relative flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border transition-all ${
-              canAffordCraftLever
-                ? 'bg-gradient-to-br from-purple-600 to-indigo-700 border-purple-400 text-white hover:scale-105 active:scale-95 shadow-lg shadow-purple-900/40 cursor-pointer'
-                : 'bg-slate-800/60 border-slate-700/40 text-slate-500 cursor-not-allowed'
-            }`}
-          >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-purple-950/80 border border-purple-500/40 text-purple-300 font-bold text-sm">
-              C
-            </div>
-            <div className="flex flex-col text-left">
-              <span className="text-xs font-black tracking-wide text-purple-100 flex items-center gap-1">
-                <PlusCircle className="h-3 w-3 text-purple-300" /> Tạo Cần Gạt
-              </span>
-              <span className="text-[10px] font-mono text-purple-200/80">2500 MB • 50% ra giấy</span>
-            </div>
-          </button>
+          {!isMinimal && (
+            <button
+              onClick={() => engine.craftLever(user)}
+              disabled={!canAffordCraftLever}
+              className={`group relative flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border transition-all ${
+                canAffordCraftLever
+                  ? 'bg-gradient-to-br from-purple-600 to-indigo-700 border-purple-400 text-white hover:scale-105 active:scale-95 shadow-lg shadow-purple-900/40 cursor-pointer'
+                  : 'bg-slate-800/60 border-slate-700/40 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-purple-950/80 border border-purple-500/40 text-purple-300 font-bold text-sm">
+                C
+              </div>
+              <div className="flex flex-col text-left">
+                <span className="text-xs font-black tracking-wide text-purple-100 flex items-center gap-1">
+                  <PlusCircle className="h-3 w-3 text-purple-300" /> Tạo Cần Gạt
+                </span>
+                <span className="text-[10px] font-mono text-purple-200/80">2500 MB • 50% ra giấy</span>
+              </div>
+            </button>
+          )}
         </div>
       </div>
 
