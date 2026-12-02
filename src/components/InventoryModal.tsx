@@ -58,13 +58,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
             <div className="flex flex-col justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-800">
               <div className="flex items-center justify-between">
                 <span className="font-bold text-rose-300">🍎 Táo</span>
                 <span className="font-mono font-black text-slate-100">x{user.inventory.apples}</span>
               </div>
-              <div className="text-[10px] text-slate-400 mt-1">+15 bão hòa / +20 HP ngựa</div>
+              <div className="text-[10px] text-slate-400 mt-1">+15 bão hòa / +20 HP ngựa (10% rơi Sáp ong)</div>
               <div className="flex gap-1 mt-2">
                 <button
                   onClick={() => engine.eatApple(user)}
@@ -121,6 +121,14 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
                 <span className="font-mono font-black text-slate-100">x{user.inventory.leather}</span>
               </div>
               <div className="text-[10px] text-slate-400 mt-1">Ghép 2 cái thành Giáp Da</div>
+            </div>
+
+            <div className="flex flex-col justify-between p-2.5 rounded-xl bg-slate-900 border border-amber-500/20">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-amber-200">🍯 Sáp Ong</span>
+                <span className="font-mono font-black text-slate-100">x{user.inventory.beeswax}</span>
+              </div>
+              <div className="text-[10px] text-slate-400 mt-1">Lại gần Cần Đồng để làm sạch (-25% oxy hóa) [G]</div>
             </div>
           </div>
         </div>
@@ -294,6 +302,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               <ul className="list-disc list-inside space-y-0.5 text-slate-400">
                 <li><strong>Hồi phục tự nhiên:</strong> Máu xanh (&gt;50%): 1 HP/15s • Máu vàng (26–50%): 1 HP/10s • Máu đỏ (≤25%): 1 HP/5s.</li>
                 <li><strong>Hồn Trảm (500 MB):</strong> 120 ST + gây hiệu ứng <em>Cấm hồi phục tự nhiên</em>. Dùng nút <strong>Hồn Hồi</strong> để hóa giải (nếu chỉ giải hiệu ứng thì Hồn Hồi không bị mất).</li>
+                <li><strong>Cần Đồng & Sáp Ong:</strong> Ăn táo thường có 10% nhận Sáp ong. Lại gần Cần Đồng bấm [G] (tốn 1 Sáp ong) để giảm 25% oxy hóa (bot cũng làm được).</li>
+                <li><strong>Rơi Đồ Khi Chết:</strong> Chết trừ 750 MB (nếu đủ) và làm rơi vũ khí, vật phẩm, giáp (giữ nguyên độ bền). Radar đánh dấu ✕ chỗ chết cũ để nhặt lại (bot cũng nhặt được).</li>
                 <li><strong>Giấy Mật Khẩu:</strong> 50% từ Cần Tự Tạo, 5% khi diệt BOSS.</li>
                 <li><strong>Chế độ Siêu Khó & Lưu .zip:</strong> Chết 1 phát vào thẳng Shadowing Mode. Hỗ trợ tải xuống/tải lên file .zip để lưu & chơi tiếp.</li>
               </ul>

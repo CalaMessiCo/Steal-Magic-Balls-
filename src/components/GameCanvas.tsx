@@ -73,9 +73,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         mouseRef.current.worldX - user.x
       );
 
-      // Key F to Pull / Clean Lever
+      // Key F to Pull Lever, Key G to Clean Copper Lever with Beeswax
       if (e.key === 'f' || e.key === 'F') {
         engine.interactWithLeverAt();
+      }
+      if (e.key === 'g' || e.key === 'G') {
+        engine.cleanNearbyCopperLever();
       }
 
       if (e.key === 'x' || e.key === 'X') {
@@ -359,7 +362,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           </div>
           {hoveredLever.type === 'copper' && (
             <div className="text-[11px] text-cyan-400">
-              Oxy hóa: {Math.round(hoveredLever.oxidationPercent || 0)}% (Cần 500 MB để làm sạch)
+              Oxy hóa: {Math.round(hoveredLever.oxidationPercent || 0)}% (Tốn 1 Sáp ong để giảm 25%)
             </div>
           )}
           {hoveredLever.cooldownRemaining > 0 ? (
@@ -393,6 +396,22 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             </span>
           </button>
         )}
+
+        {nearbyLever &&
+          !nearbyLever.isDisposed &&
+          nearbyLever.type === 'copper' &&
+          (nearbyLever.oxidationPercent || 0) > 0 && (
+            <button
+              onClick={() => engine.cleanNearbyCopperLever()}
+              disabled={engine.getUserPlayer().inventory.beeswax < 1}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-bold text-xs shadow-2xl transition-all border border-amber-400/70 bg-cyan-950/90 hover:bg-cyan-900 disabled:bg-slate-900/90 disabled:border-slate-700 disabled:text-slate-500 text-amber-200 cursor-pointer"
+            >
+              <span>🍯</span>
+              <span>
+                LÀM SẠCH (-25% Oxy hóa • 1 Sáp ong) [G] ({Math.round(nearbyLever.oxidationPercent || 0)}%)
+              </span>
+            </button>
+          )}
 
         {nearCrafter && (
           <button
@@ -585,10 +604,17 @@ function drawGroundItems(
     if (item.type === 'golden_apple') icon = '🍏';
     else if (item.type === 'gold_ingot') icon = '🥇';
     else if (item.type === 'leather') icon = '🧶';
+    else if (item.type === 'beeswax') icon = '🍯';
     else if (item.type === 'armor' && item.armor) icon = ARMOR_CONFIGS[item.armor.type].icon;
+    else if (item.type === 'weapon' && item.weapon) icon = item.weapon.icon || '⚔️';
     else if (item.type === 'paper') icon = '📜';
 
     ctx.fillText(icon, 0, 5);
+    if ((item.count ?? 1) > 1) {
+      ctx.font = 'bold 9px monospace';
+      ctx.fillStyle = '#fde047';
+      ctx.fillText(`x${item.count}`, 10, 11);
+    }
     ctx.restore();
   }
 }

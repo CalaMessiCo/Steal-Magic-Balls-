@@ -73,6 +73,24 @@ export const Minimap: React.FC<MinimapProps> = ({ engine }) => {
         }
       }
 
+      // Last User Death Location
+      if (engine.lastUserDeathPos) {
+        const dx = engine.lastUserDeathPos.x * scale;
+        const dy = engine.lastUserDeathPos.y * scale;
+        ctx.save();
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 2;
+        ctx.shadowColor = '#fb7185';
+        ctx.shadowBlur = 5;
+        ctx.beginPath();
+        ctx.moveTo(dx - 3.5, dy - 3.5);
+        ctx.lineTo(dx + 3.5, dy + 3.5);
+        ctx.moveTo(dx + 3.5, dy - 3.5);
+        ctx.lineTo(dx - 3.5, dy + 3.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       // User Player
       const user = engine.getUserPlayer();
       if (!user.isDead) {
@@ -116,6 +134,9 @@ export const Minimap: React.FC<MinimapProps> = ({ engine }) => {
         </span>
         <span className="flex items-center gap-1">
           <span className="h-1.5 w-1.5 rounded-full bg-amber-600" /> Ngựa
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="text-rose-400 font-black leading-none">✕</span> Chỗ chết
         </span>
       </div>
     </div>

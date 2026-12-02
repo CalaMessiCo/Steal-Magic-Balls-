@@ -80,6 +80,7 @@ export interface PlayerInventory {
   goldenApples: number;
   goldIngots: number;
   leather: number;
+  beeswax: number;
   armors: ArmorItem[];
 }
 
@@ -88,7 +89,9 @@ export type GroundItemType =
   | 'golden_apple'
   | 'gold_ingot'
   | 'leather'
+  | 'beeswax'
   | 'armor'
+  | 'weapon'
   | 'paper';
 
 export interface GroundItem {
@@ -96,7 +99,9 @@ export interface GroundItem {
   x: number;
   y: number;
   type: GroundItemType;
+  count?: number;
   armor?: ArmorItem;
+  weapon?: Weapon;
   paper?: PasswordPaper;
 }
 

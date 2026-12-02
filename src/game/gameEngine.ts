@@ -53,6 +53,7 @@ export class GameEngine {
   public totalBossesKilled: number = 0;
   public isWon: boolean = false;
   public isHardcoreMode: boolean = false;
+  public lastUserDeathPos: { x: number; y: number } | null = null;
 
   // User collected papers: map from 'I'|'II'|'III'|'IV'|'V' to digit
   public collectedPapers: Map<string, PasswordPaper> = new Map();
@@ -103,6 +104,7 @@ export class GameEngine {
     this.totalPlayersKilled = 0;
     this.totalBossesKilled = 0;
     this.isWon = false;
+    this.lastUserDeathPos = null;
     this.collectedPapers.clear();
 
     this.rebuildLeverGrid();
@@ -247,6 +249,14 @@ export class GameEngine {
     if (player.isUser) {
       sound.playMagicBallsGain();
       this.addFloatingText(player.x, player.y, '🍎 +15 Độ bão hòa', '#fb7185');
+    }
+    // 10% chance to obtain Beeswax (Sáp ong) when eating a regular apple
+    if (Math.random() < 0.10) {
+      player.inventory.beeswax += 1;
+      if (player.isUser) {
+        this.addFloatingText(player.x, player.y - 1.1, '🍯 +1 Sáp ong!', '#fbbf24');
+        this.addEventLog('🍯 May mắn! Bạn nhận được 1 Sáp ong khi ăn Táo.', 'system');
+      }
     }
     this.applySaturationHealing(player);
     return true;
@@ -560,19 +570,65 @@ export class GameEngine {
     return this.pullOrCleanLever(user, closestLever);
   }
 
+  public cleanCopperLever(player: Player, lever: Lever): { success: boolean; message: string } {
+    if (lever.isDisposed || lever.type !== 'copper') {
+      return { success: false, message: 'Đây không phải cần gạt đồng!' };
+    }
+    const currentOx = lever.oxidationPercent || 0;
+    if (currentOx <= 0) {
+      return { success: false, message: 'Cần gạt đồng này đã sạch hoàn toàn!' };
+    }
+    if (player.inventory.beeswax < 1) {
+      return { success: false, message: 'Bạn cần 1 Sáp ong để làm sạch (-25% oxy hóa)!' };
+    }
+
+    player.inventory.beeswax -= 1;
+    lever.oxidationPercent = Math.max(0, currentOx - 25);
+    if (player.isUser) {
+      sound.playCleanCopper();
+    }
+    this.addFloatingText(lever.x, lever.y, '🍯 Làm sạch -25% Oxy hóa (-1 Sáp ong)', '#38bdf8');
+    this.addEventLog(
+      `${player.name} đã dùng 1 Sáp ong làm sạch Cần đồng (-25% oxy hóa, còn ${Math.round(lever.oxidationPercent)}%).`,
+      'lever'
+    );
+    return {
+      success: true,
+      message: `Đã làm sạch -25% oxy hóa (còn ${Math.round(lever.oxidationPercent)}%)!`,
+    };
+  }
+
+  public cleanNearbyCopperLever(): { success: boolean; message: string } {
+    const user = this.getUserPlayer();
+    if (user.isDead || user.isPermanentlyDead) {
+      return { success: false, message: 'Bạn không thể tương tác!' };
+    }
+    const candidateLevers = this.leverGrid
+      .queryRadius(user.x, user.y, 5.5)
+      .filter(l => !l.isDisposed && l.type === 'copper' && (l.oxidationPercent || 0) > 0);
+    if (candidateLevers.length === 0) {
+      return { success: false, message: 'Không có cần gạt đồng bị oxy hóa ở gần bạn!' };
+    }
+    candidateLevers.sort(
+      (a, b) => Math.hypot(a.x - user.x, a.y - user.y) - Math.hypot(b.x - user.x, b.y - user.y)
+    );
+    return this.cleanCopperLever(user, candidateLevers[0]);
+  }
+
   public pullOrCleanLever(player: Player, lever: Lever): { success: boolean; message: string } {
     if (lever.isDisposed) {
       return { success: false, message: 'Cần gạt này không còn tồn tại!' };
     }
 
     if (lever.cooldownRemaining > 0) {
-      if (lever.type === 'copper' && (lever.oxidationPercent || 0) >= 40 && player.magicBalls >= 500) {
-        player.magicBalls -= 500;
-        lever.oxidationPercent = 0;
-        sound.playCleanCopper();
-        this.addFloatingText(lever.x, lever.y, 'Làm sạch Cần Đồng! (-500 MB)', '#38bdf8');
-        this.addEventLog(`${player.name} đã làm sạch Cần gạt đồng (-500 MB).`, 'lever');
-        return { success: true, message: 'Đã làm sạch cần gạt đồng thành công! (-500 Magic Balls)' };
+      if (lever.type === 'copper' && (lever.oxidationPercent || 0) > 0) {
+        if (player.inventory.beeswax >= 1) {
+          return this.cleanCopperLever(player, lever);
+        }
+        return {
+          success: false,
+          message: `Cần đồng đang hồi (${Math.ceil(lever.cooldownRemaining)}s) & bị oxy hóa ${Math.round(lever.oxidationPercent || 0)}%. Cần 1 Sáp ong để làm sạch!`,
+        };
       }
 
       const waitSec = Math.ceil(lever.cooldownRemaining);
@@ -1313,7 +1369,7 @@ export class GameEngine {
     if (isSoulSlash) {
       victim.antiRegenDebuff = true;
       if (victim.isUser) {
-        this.addEventLog('☠️ Bạn bị trúng Hồn Trảm và dính hiệu ứng Cấm Hồi Phục Tự Nhiên! Dùng [E] Hồn Hồi để hóa giải.', 'system');
+        this.addEventLog('☠️ Bạn bị trúng Hồn Trảm và dính hiệu ứng Cấm Hồi Phục Tự Nhiên! Dùng nút Hồn Hồi để hóa giải.', 'system');
       }
 
       if (victim.hasSoulHeal) {
@@ -1378,6 +1434,77 @@ export class GameEngine {
     }
   }
 
+  private dropPlayerItemsOnDeath(victim: Player) {
+    const scatter = () => (Math.random() - 0.5) * 2.4;
+    const clampX = (x: number) => Math.max(4, Math.min(MAP_SIZE - 4, x));
+    const clampY = (y: number) => Math.max(4, Math.min(MAP_SIZE - 4, y));
+
+    if (victim.isUser) {
+      this.lastUserDeathPos = { x: victim.x, y: victim.y };
+    }
+
+    // Drop equipped weapon if not fists
+    if (victim.equippedWeapon && victim.equippedWeapon.id !== 'fists') {
+      this.groundItems.push({
+        id: `drop_wpn_${Date.now()}_${Math.random()}`,
+        x: clampX(victim.x + scatter()),
+        y: clampY(victim.y + scatter()),
+        type: 'weapon',
+        weapon: victim.equippedWeapon,
+      });
+      victim.equippedWeapon = WEAPONS.fists;
+    }
+
+    // Drop equipped armor with exact remaining durability preserved
+    if (victim.equippedArmor) {
+      this.groundItems.push({
+        id: `drop_arm_${Date.now()}_${Math.random()}`,
+        x: clampX(victim.x + scatter()),
+        y: clampY(victim.y + scatter()),
+        type: 'armor',
+        armor: { ...victim.equippedArmor },
+      });
+      victim.equippedArmor = null;
+    }
+
+    // Drop any spare armors in inventory with exact durability preserved
+    if (victim.inventory.armors.length > 0) {
+      for (const armor of victim.inventory.armors) {
+        this.groundItems.push({
+          id: `drop_inv_arm_${Date.now()}_${Math.random()}`,
+          x: clampX(victim.x + scatter()),
+          y: clampY(victim.y + scatter()),
+          type: 'armor',
+          armor: { ...armor },
+        });
+      }
+      victim.inventory.armors = [];
+    }
+
+    // Drop stackable inventory items
+    const stackDrops: { key: 'apples' | 'goldenApples' | 'goldIngots' | 'leather' | 'beeswax'; type: 'apple' | 'golden_apple' | 'gold_ingot' | 'leather' | 'beeswax' }[] = [
+      { key: 'apples', type: 'apple' },
+      { key: 'goldenApples', type: 'golden_apple' },
+      { key: 'goldIngots', type: 'gold_ingot' },
+      { key: 'leather', type: 'leather' },
+      { key: 'beeswax', type: 'beeswax' },
+    ];
+
+    for (const entry of stackDrops) {
+      const qty = victim.inventory[entry.key];
+      if (qty > 0) {
+        this.groundItems.push({
+          id: `drop_${entry.type}_${Date.now()}_${Math.random()}`,
+          x: clampX(victim.x + scatter()),
+          y: clampY(victim.y + scatter()),
+          type: entry.type,
+          count: qty,
+        });
+        victim.inventory[entry.key] = 0;
+      }
+    }
+  }
+
   // Kill Player
   public killPlayer(victim: Player, killer?: Player | Monster) {
     if (victim.isDead || victim.isPermanentlyDead) return;
@@ -1393,6 +1520,8 @@ export class GameEngine {
       lostBalls = 750;
     }
 
+    this.dropPlayerItemsOnDeath(victim);
+
     this.totalPlayersKilled++;
 
     if (victim.isUser) {
@@ -1402,9 +1531,9 @@ export class GameEngine {
         this.addFloatingText(victim.x, victim.y, '☠️ SIÊU KHÓ: CHẾT 1 PHÁT VÀO SHADOWING!', '#ef4444');
         this.addEventLog('☠️ CHẾ ĐỘ SIÊU KHÓ: Bạn đã hy sinh và chuyển sang Shadowing Mode vĩnh viễn!', 'kill');
       } else if (lostBalls > 0) {
-        this.addFloatingText(victim.x, victim.y, `BẠN ĐÃ CHẾT! MẤT ${lostBalls} MB`, '#ef4444');
+        this.addFloatingText(victim.x, victim.y, `BẠN ĐÃ CHẾT! MẤT ${lostBalls} MB & RƠI ĐỒ`, '#ef4444');
       } else {
-        this.addFloatingText(victim.x, victim.y, 'BẠN ĐÃ CHẾT! (<750 MB: Không bị trừ)', '#f59e0b');
+        this.addFloatingText(victim.x, victim.y, 'BẠN ĐÃ CHẾT! RƠI VẬT PHẨM & GIÁP', '#f59e0b');
       }
     }
 
@@ -1474,6 +1603,7 @@ export class GameEngine {
     player.isPermanentlyDead = true;
     player.hp = 0;
     this.dismountHorse(player);
+    this.dropPlayerItemsOnDeath(player);
     this.totalPlayersKilled++;
 
     this.addBloodParticles(player.x, player.y, '#991b1b', 24);
@@ -1808,35 +1938,58 @@ export class GameEngine {
       const item = this.groundItems[i];
       const d = Math.hypot(item.x - player.x, item.y - player.y);
       if (d <= 1.7) {
+        const qty = item.count ?? 1;
         if (item.type === 'apple') {
-          player.inventory.apples += 1;
+          player.inventory.apples += qty;
           if (player.isUser) {
             sound.playMagicBallsGain();
-            this.addFloatingText(item.x, item.y, '🍎 +1 Táo', '#fb7185');
+            this.addFloatingText(item.x, item.y, `🍎 +${qty} Táo`, '#fb7185');
           }
         } else if (item.type === 'golden_apple') {
-          player.inventory.goldenApples += 1;
+          player.inventory.goldenApples += qty;
           if (player.isUser) {
             sound.playMagicBallsGain();
-            this.addFloatingText(item.x, item.y, '🍏 +1 Táo Vàng', '#fbbf24');
+            this.addFloatingText(item.x, item.y, `🍏 +${qty} Táo Vàng`, '#fbbf24');
           }
         } else if (item.type === 'gold_ingot') {
-          player.inventory.goldIngots += 1;
+          player.inventory.goldIngots += qty;
           if (player.isUser) {
             sound.playMagicBallsGain();
-            this.addFloatingText(item.x, item.y, '🥇 +1 Thỏi Vàng', '#f59e0b');
+            this.addFloatingText(item.x, item.y, `🥇 +${qty} Thỏi Vàng`, '#f59e0b');
           }
         } else if (item.type === 'leather') {
-          player.inventory.leather += 1;
+          player.inventory.leather += qty;
           if (player.isUser) {
             sound.playMagicBallsGain();
-            this.addFloatingText(item.x, item.y, '🧶 +1 Da Thuộc', '#d97706');
+            this.addFloatingText(item.x, item.y, `🧶 +${qty} Da Thuộc`, '#d97706');
+          }
+        } else if (item.type === 'beeswax') {
+          player.inventory.beeswax += qty;
+          if (player.isUser) {
+            sound.playMagicBallsGain();
+            this.addFloatingText(item.x, item.y, `🍯 +${qty} Sáp Ong`, '#fbbf24');
           }
         } else if (item.type === 'armor' && item.armor) {
           this.giveArmorToPlayer(player, item.armor);
           if (player.isUser) {
             sound.playMagicBallsGain();
-            this.addFloatingText(item.x, item.y, `🛡️ +${item.armor.name}`, '#38bdf8');
+            this.addFloatingText(
+              item.x,
+              item.y,
+              `🛡️ +${item.armor.name} (${item.armor.durability}/${item.armor.maxDurability})`,
+              '#38bdf8'
+            );
+          }
+        } else if (item.type === 'weapon' && item.weapon) {
+          if (item.weapon.price > player.equippedWeapon.price) {
+            player.equippedWeapon = WEAPONS[item.weapon.id] || item.weapon;
+            if (player.isUser) {
+              sound.playMagicBallsGain();
+              this.addFloatingText(item.x, item.y, `⚔️ Nhặt ${item.weapon.name}!`, '#38bdf8');
+              this.addEventLog(`⚔️ Bạn đã nhặt lại vũ khí ${item.weapon.name}!`, 'system');
+            }
+          } else {
+            continue;
           }
         } else if (item.type === 'paper' && item.paper) {
           if (player.isUser) {
@@ -2262,8 +2415,19 @@ export class GameEngine {
       this.castSoulHeal(bot);
     }
 
-    // 0e. Bot picks up nearby ground items (apples, leather, dropped armor)
+    // 0e. Bot picks up nearby ground items (apples, leather, dropped armor, dropped weapons, beeswax)
     this.pickupGroundItemsNear(bot);
+
+    // 0e2. Bot cleans nearby oxidized copper lever if holding Beeswax
+    if (bot.inventory.beeswax > 0) {
+      const nearbyCopper = this.leverGrid.queryRadius(bot.x, bot.y, 2.2);
+      for (const l of nearbyCopper) {
+        if (!l.isDisposed && l.type === 'copper' && (l.oxidationPercent || 0) > 0) {
+          this.cleanCopperLever(bot, l);
+          break;
+        }
+      }
+    }
 
     // 0f. Bot crafts at Crafting Machine if within range and has recipe
     const distToCrafter = Math.hypot(bot.x - this.craftingMachine.x, bot.y - this.craftingMachine.y);
@@ -2446,6 +2610,39 @@ export class GameEngine {
       bot.y += Math.sin(angle) * botSpeed * dt;
     };
 
+    // Check if an oxidized copper lever is nearby when bot has Beeswax
+    let copperToClean: Lever | null = null;
+    if (!targetEnemy && !craftPair && bot.inventory.beeswax > 0) {
+      const nearbyOx = this.leverGrid.queryRadius(bot.x, bot.y, 25);
+      let minOxDist = 25;
+      for (const l of nearbyOx) {
+        if (!l.isDisposed && l.type === 'copper' && (l.oxidationPercent || 0) >= 25) {
+          const d = Math.hypot(l.x - bot.x, l.y - bot.y);
+          if (d < minOxDist) {
+            minOxDist = d;
+            copperToClean = l;
+          }
+        }
+      }
+    }
+
+    // Check if any desirable ground item (dropped loot, apple, weapon, armor, beeswax) is nearby
+    let nearbyItem: GroundItem | null = null;
+    if (!targetEnemy && !craftPair) {
+      let itemDist = 18;
+      for (const item of this.groundItems) {
+        if (item.type === 'paper') continue;
+        if (item.type === 'weapon' && (!item.weapon || item.weapon.price <= bot.equippedWeapon.price)) {
+          continue;
+        }
+        const d = Math.hypot(item.x - bot.x, item.y - bot.y);
+        if (d < itemDist) {
+          itemDist = d;
+          nearbyItem = item;
+        }
+      }
+    }
+
     if (targetEnemy) {
       const ex = targetEnemy.x;
       const ey = targetEnemy.y;
@@ -2469,41 +2666,38 @@ export class GameEngine {
       // Bot walks to Crafting Machine to craft!
       const angle = Math.atan2(this.craftingMachine.y - bot.y, this.craftingMachine.x - bot.x);
       moveBot(angle, false);
+    } else if (copperToClean) {
+      const angle = Math.atan2(copperToClean.y - bot.y, copperToClean.x - bot.x);
+      const oxDist = Math.hypot(copperToClean.x - bot.x, copperToClean.y - bot.y);
+      if (oxDist <= 2.2) {
+        this.cleanCopperLever(bot, copperToClean);
+      } else {
+        moveBot(angle, false);
+      }
+    } else if (nearbyItem) {
+      const angle = Math.atan2(nearbyItem.y - bot.y, nearbyItem.x - bot.x);
+      moveBot(angle, false);
     } else if (targetLever) {
       const angle = Math.atan2(targetLever.y - bot.y, targetLever.x - bot.x);
       const leverDist = Math.hypot(targetLever.x - bot.x, targetLever.y - bot.y);
 
       if (leverDist <= 2.2) {
+        if (targetLever.type === 'copper' && (targetLever.oxidationPercent || 0) >= 25 && bot.inventory.beeswax > 0) {
+          this.cleanCopperLever(bot, targetLever);
+        }
         this.pullOrCleanLever(bot, targetLever);
         bot.targetLeverId = undefined;
       } else {
         moveBot(angle, false);
       }
     } else {
-      // Check if an apple is nearby to pick up
-      let nearbyApple: GroundItem | null = null;
-      let appleDist = 12;
-      for (const item of this.groundItems) {
-        if (item.type !== 'apple') continue;
-        const d = Math.hypot(item.x - bot.x, item.y - bot.y);
-        if (d < appleDist) {
-          appleDist = d;
-          nearbyApple = item;
-        }
+      if (Math.random() < 0.02) {
+        const wanderAngle = Math.random() * Math.PI * 2;
+        bot.vx = Math.cos(wanderAngle) * 4.0;
+        bot.vy = Math.sin(wanderAngle) * 4.0;
       }
-
-      if (nearbyApple) {
-        const angle = Math.atan2(nearbyApple.y - bot.y, nearbyApple.x - bot.x);
-        moveBot(angle, false);
-      } else {
-        if (Math.random() < 0.02) {
-          const wanderAngle = Math.random() * Math.PI * 2;
-          bot.vx = Math.cos(wanderAngle) * 4.0;
-          bot.vy = Math.sin(wanderAngle) * 4.0;
-        }
-        bot.x += bot.vx * dt;
-        bot.y += bot.vy * dt;
-      }
+      bot.x += bot.vx * dt;
+      bot.y += bot.vy * dt;
     }
 
     const edgeMargin = 25;
@@ -2534,6 +2728,9 @@ export class GameEngine {
           if (l.type === 'diamond' && Math.random() < 0.03) this.giveArmorToPlayer(bot, createArmor('diamond'));
           if (l.type === 'gold' && Math.random() < 0.02) this.giveArmorToPlayer(bot, createArmor('gold'));
           if (l.type === 'ultimate' && Math.random() < 0.015) this.giveArmorToPlayer(bot, createArmor('ancient'));
+          break;
+        } else if (!l.isDisposed && l.type === 'copper' && (l.oxidationPercent || 0) > 0 && bot.inventory.beeswax >= 1) {
+          this.cleanCopperLever(bot, l);
           break;
         }
       }
@@ -2775,6 +2972,7 @@ export class GameEngine {
       version: 1,
       savedAt: Date.now(),
       isHardcoreMode: this.isHardcoreMode,
+      lastUserDeathPos: this.lastUserDeathPos,
       totalPlayersKilled: this.totalPlayersKilled,
       totalBossesKilled: this.totalBossesKilled,
       isWon: this.isWon,
@@ -2803,6 +3001,7 @@ export class GameEngine {
     }
 
     this.isHardcoreMode = Boolean(data.isHardcoreMode);
+    this.lastUserDeathPos = data.lastUserDeathPos || null;
     this.totalPlayersKilled = Number(data.totalPlayersKilled || 0);
     this.totalBossesKilled = Number(data.totalBossesKilled || 0);
     this.isWon = Boolean(data.isWon);
@@ -2826,7 +3025,14 @@ export class GameEngine {
       equippedWeapon: (p.equippedWeapon && WEAPONS[p.equippedWeapon.id]) || p.equippedWeapon || WEAPONS.fists,
       saturation: p.saturation ?? 0,
       maxSaturation: p.maxSaturation ?? 100,
-      inventory: p.inventory || { apples: 0, goldenApples: 0, goldIngots: 0, leather: 0, armors: [] },
+      inventory: {
+        apples: p.inventory?.apples ?? 0,
+        goldenApples: p.inventory?.goldenApples ?? 0,
+        goldIngots: p.inventory?.goldIngots ?? 0,
+        leather: p.inventory?.leather ?? 0,
+        beeswax: p.inventory?.beeswax ?? 0,
+        armors: p.inventory?.armors ?? [],
+      },
       equippedArmor: p.equippedArmor ?? null,
     }));
 
